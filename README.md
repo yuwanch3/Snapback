@@ -151,8 +151,8 @@ snapback (CLI / MCP / Desktop)  ──IPC lokal──▶  snapbackd  ──▶  
   |---|---|---|---|---|
   | Windows x64 | `windows-latest` | `x86_64-pc-windows-msvc` | installer NSIS | `snapback-cli-windows-x64.zip` |
   | Linux x64 | `ubuntu-22.04` | `x86_64-unknown-linux-gnu` | `.deb`, `.AppImage` | `snapback-cli-linux-x64.tar.gz` |
-  | macOS arm64 | `macos-14` | `aarch64-apple-darwin` | `.dmg` | `snapback-cli-macos-arm64.tar.gz` |
-  | macOS x64 | `macos-14` | `x86_64-apple-darwin` | `.dmg` | `snapback-cli-macos-x64.tar.gz` |
+  | macOS arm64 | `macos-15` | `aarch64-apple-darwin` | `.dmg` | `snapback-cli-macos-arm64.tar.gz` |
+  | macOS x64 | `macos-15-intel` | `x86_64-apple-darwin` | `.dmg` | `snapback-cli-macos-x64.tar.gz` |
 
   Semua aset diunggah ke tab **Releases** pada tag tersebut. Build macOS tidak di-sign/notarize (Gatekeeper akan menandai aplikasi dari internet; buka lewat *Open Anyway* atau build sendiri).
 
