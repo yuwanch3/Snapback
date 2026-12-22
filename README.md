@@ -4,6 +4,8 @@ Mesin waktu lokal (*local-first time machine*) untuk vibe coding & multi-agent A
 
 Semua berjalan 100% lokal dan offline: tanpa cloud, tanpa API key, tanpa LLM. Ringkasan perubahan ditulis dalam bahasa manusia oleh generator deterministik (`snapback-core::summary`).
 
+**Unduh build siap pakai** untuk Windows, Linux, dan macOS di tab [Releases](https://github.com/yuwanch3/Snapback/releases).
+
 ## Fitur
 
 - **Passive watcher** — `snapbackd` mengelompokkan rentetan edit menjadi satu snapshot utuh (quiet period 2,5 dtk, batas tunggu 10 dtk).
