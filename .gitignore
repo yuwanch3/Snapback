@@ -1,0 +1,12 @@
+# Build output
+/target/
+/apps/desktop/node_modules/
+/apps/desktop/dist/
+/apps/desktop/src-tauri/target/
+/apps/desktop/src-tauri/gen/
+
+# Copied sidecar binaries (build artifacts; rebuild with cargo build)
+/apps/desktop/src-tauri/binaries/
+
+# Local archives
+session-snapback.json

@@ -1,0 +1,857 @@
+mod mcp;
+mod mcp_config;
+
+use anyhow::{anyhow, bail, Context, Result};
+use clap::{Parser, Subcommand, ValueEnum};
+use serde::de::DeserializeOwned;
+use snapback_daemon::{request_auto, run_daemon};
+use snapback_protocol::{
+    ConflictFile, DaemonRequest, DaemonResponse, FileChangeKind, GcStats, ProjectInfo,
+    RestoreResult, RestoreScope, RunInfo, Snapshot, SnapshotDiff,
+};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "snapback",
+    version,
+    about = "Snapback — mesin waktu lokal untuk vibe coding & multi-agent AI",
+    long_about = "Snapback mengamati perubahan file proyek dan menyimpan snapshot lokal di luar folder proyek.\nSemua perintah otomatis menyalakan daemon snapbackd di background bila belum berjalan."
+)]
+struct Cli {
+    /// Cetak output mentah dalam format JSON
+    #[arg(long, global = true)]
+    json: bool,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Jalankan daemon Snapback (foreground)
+    Daemon {
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        /// Hanya periksa apakah daemon sudah berjalan
+        #[arg(long)]
+        status: bool,
+    },
+    /// Mulai memantau folder project (Passive Watcher)
+    Watch {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+    },
+    /// Berhenti memantau folder project
+    Unwatch {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+    },
+    /// Tampilkan snapshot project (terbaru dulu)
+    List {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Buat checkpoint manual dengan ringkasan bahasa manusia
+    Checkpoint {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        #[arg(long, default_value = "manual")]
+        source: String,
+        /// Alasan / label checkpoint (mis. dari AI agent)
+        #[arg(long, alias = "label")]
+        reason: Option<String>,
+        /// Kaitkan dengan run / sesi agent tertentu
+        #[arg(long)]
+        run_id: Option<String>,
+    },
+    /// Kembalikan project ke snapshot tertentu (penuh, file terpilih, atau undo 1 run)
+    Restore {
+        /// ID snapshot tujuan (tidak wajib untuk --run)
+        snapshot_id: Option<i64>,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Hanya pulihkan file tertentu (pisahkan dengan koma atau ulangi flag).
+        /// Dengan --run, membatasi undo ke file tertentu milik run tersebut
+        #[arg(long, value_delimiter = ',')]
+        files: Vec<PathBuf>,
+        /// Undo hanya perubahan yang dibuat oleh run / subagent ini
+        #[arg(long)]
+        run: Option<String>,
+        /// Timpa file yang berkonflik
+        #[arg(long)]
+        force: bool,
+        /// Abaikan peringatan agent yang masih aktif menulis
+        #[arg(long)]
+        ignore_active: bool,
+    },
+    /// Tampilkan diff baris untuk sebuah snapshot
+    Diff {
+        snapshot_id: i64,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Tampilkan daftar sesi / subagent run
+    Runs {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Bungkus program agent apa pun: pantau project, buat checkpoint awal, dan wariskan SNAPBACK_SESSION_ID
+    Run {
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        /// Perintah agent, mis.: snapback run -- opencode
+        #[arg(last = true, required = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+    /// Lifecycle hook untuk subagent (start / end)
+    Hook {
+        #[arg(long, value_enum)]
+        event: HookEvent,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        #[arg(long)]
+        actor: Option<String>,
+        #[arg(long)]
+        parent_run: Option<String>,
+        #[arg(long)]
+        run_id: Option<String>,
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// Jalankan MCP server lewat stdio (JSON-RPC 2.0)
+    Mcp,
+    /// Bersihkan snapshot lama dan blob yatim
+    Gc,
+    /// Status daemon dan project yang terdaftar
+    Status,
+    /// Deteksi / pasang Snapback sebagai MCP server di config AI agent
+    McpConfig {
+        /// claude-desktop, claude-code, opencode, cursor, windsurf, codex
+        #[arg(long)]
+        client: Option<String>,
+        /// Tulis perubahan ke file config (default: hanya tampilkan rencana)
+        #[arg(long)]
+        install: bool,
+    },
+    /// Buka ringkasan versi
+    Version,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum HookEvent {
+    SubagentStart,
+    SubagentEnd,
+}
+
+#[tokio::main]
+async fn main() {
+    let cli = Cli::parse();
+    match run(cli).await {
+        Ok(code) => std::process::exit(code),
+        Err(err) => {
+            eprintln!("Error: {err:#}");
+            std::process::exit(1);
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<i32> {
+    match cli.command {
+        Commands::Daemon { data_dir, status } => {
+            if status {
+                let resp = request_auto(&DaemonRequest::DaemonStatus)
+                    .map_err(|e| anyhow!("snapbackd tidak berjalan: {e}"))?;
+                return print_status(cli.json, resp);
+            }
+            let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+            let _ = tracing_subscriber::fmt()
+                .with_writer(std::io::stderr)
+                .with_env_filter(filter)
+                .try_init();
+            run_daemon(data_dir, None).await?;
+            Ok(0)
+        }
+        Commands::Version => {
+            println!("snapback {}", env!("CARGO_PKG_VERSION"));
+            Ok(0)
+        }
+        Commands::Mcp => {
+            mcp::run().await?;
+            Ok(0)
+        }
+        other => {
+            let json = cli.json;
+            tokio::task::spawn_blocking(move || run_sync(other, json))
+                .await
+                .context("tugas CLI gagal")?
+        }
+    }
+}
+
+fn run_sync(command: Commands, json: bool) -> Result<i32> {
+    match command {
+        Commands::Watch { path } => cmd_watch(&path, json),
+        Commands::Unwatch { path } => cmd_unwatch(&path, json),
+        Commands::List { path, limit } => cmd_list(&path, limit, json),
+        Commands::Checkpoint {
+            path,
+            source,
+            reason,
+            run_id,
+        } => cmd_checkpoint(&path, &source, reason, run_id, json),
+        Commands::Restore {
+            snapshot_id,
+            path,
+            files,
+            run,
+            force,
+            ignore_active,
+        } => cmd_restore(
+            snapshot_id,
+            &path,
+            files,
+            run,
+            force,
+            ignore_active,
+            json,
+        ),
+        Commands::Diff { snapshot_id, path } => cmd_diff(&path, snapshot_id, json),
+        Commands::Runs { path, limit } => cmd_runs(&path, limit, json),
+        Commands::Run { root, command } => cmd_run(&root, command),
+        Commands::Hook {
+            event,
+            path,
+            actor,
+            parent_run,
+            run_id,
+            task,
+        } => cmd_hook(event, &path, actor, parent_run, run_id, task, json),
+        Commands::Gc => cmd_gc(json),
+        Commands::Status => {
+            let resp = request_auto(&DaemonRequest::DaemonStatus)
+                .map_err(|e| anyhow!("snapbackd tidak berjalan: {e}"))?;
+            print_status(json, resp)
+        }
+        Commands::McpConfig { client, install } => cmd_mcp_config(client, install, json),
+        Commands::Daemon { .. } | Commands::Mcp | Commands::Version => unreachable!("ditangani async"),
+    }
+}
+
+// ---------------------------------------------------------------------- helpers
+
+fn call_raw(request: &DaemonRequest) -> Result<DaemonResponse> {
+    request_auto(request).map_err(|err| anyhow!("gagal menghubungi snapbackd: {err}"))
+}
+
+fn call_ok(request: DaemonRequest) -> Result<serde_json::Value> {
+    match call_raw(&request)? {
+        DaemonResponse::Ok { data } => Ok(data),
+        DaemonResponse::Err { message } => bail!("{message}"),
+        other => bail!("respons tidak terduga dari daemon: {other:?}"),
+    }
+}
+
+fn expect_ok<T: DeserializeOwned>(request: DaemonRequest) -> Result<T> {
+    let data = call_ok(request)?;
+    serde_json::from_value(data).context("gagal membaca respons daemon")
+}
+
+fn format_datetime(ts_ms: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ts_ms)
+        .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_else(|| format!("ts={ts_ms}"))
+}
+
+fn short_hash(hash: &Option<String>) -> String {
+    match hash {
+        Some(value) if value.len() > 12 => format!("{}…", &value[..12]),
+        Some(value) => value.clone(),
+        None => "(tidak ada)".to_string(),
+    }
+}
+
+fn change_marker(kind: FileChangeKind) -> &'static str {
+    match kind {
+        FileChangeKind::Added => "+",
+        FileChangeKind::Modified => "~",
+        FileChangeKind::Deleted => "-",
+    }
+}
+
+fn change_label(kind: FileChangeKind) -> &'static str {
+    match kind {
+        FileChangeKind::Added => "Baru",
+        FileChangeKind::Modified => "Diubah",
+        FileChangeKind::Deleted => "Dihapus",
+    }
+}
+
+fn kind_counts(snapshot: &Snapshot) -> (usize, usize, usize) {
+    let mut added = 0;
+    let mut modified = 0;
+    let mut deleted = 0;
+    for change in &snapshot.changes {
+        match change.kind {
+            FileChangeKind::Added => added += 1,
+            FileChangeKind::Modified => modified += 1,
+            FileChangeKind::Deleted => deleted += 1,
+        }
+    }
+    (added, modified, deleted)
+}
+
+fn resolve_root(path: &std::path::Path) -> Result<PathBuf> {
+    std::fs::canonicalize(path)
+        .with_context(|| format!("folder project tidak ditemukan: {}", path.display()))
+}
+
+fn print_status(json: bool, resp: DaemonResponse) -> Result<i32> {
+    match resp {
+        DaemonResponse::Ok { data } => {
+            if json {
+                println!("{}", serde_json::to_string_pretty(&data)?);
+                return Ok(0);
+            }
+            println!("snapbackd berjalan (versi {})", data.get("version").and_then(|v| v.as_str()).unwrap_or("?"));
+            println!("  PID      : {}", data.get("pid").and_then(|v| v.as_u64()).unwrap_or(0));
+            println!("  Data dir : {}", data.get("data_dir").and_then(|v| v.as_str()).unwrap_or("?"));
+            if let Some(projects) = data.get("projects").and_then(|v| v.as_array()) {
+                if projects.is_empty() {
+                    println!("  Project  : (belum ada)");
+                } else {
+                    println!("  Project  : {}", projects.len());
+                    for project in projects {
+                        println!(
+                            "    - {} [{}]{}  snapshot: {}  {}",
+                            project.get("name").and_then(|v| v.as_str()).unwrap_or("?"),
+                            project.get("root_path").and_then(|v| v.as_str()).unwrap_or("?"),
+                            if project.get("watched").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                " (dipantau)"
+                            } else {
+                                ""
+                            },
+                            project.get("snapshot_count").and_then(|v| v.as_u64()).unwrap_or(0),
+                            project
+                                .get("active_agent")
+                                .and_then(|v| v.as_str())
+                                .map(|a| format!("agent: {a}"))
+                                .unwrap_or_default()
+                        );
+                    }
+                }
+            }
+            Ok(0)
+        }
+        DaemonResponse::Err { message } => bail!("{message}"),
+        other => bail!("respons tidak terduga: {other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------- commands
+
+fn cmd_watch(path: &std::path::Path, json: bool) -> Result<i32> {
+    let root = resolve_root(path)?;
+    let project: ProjectInfo = expect_ok(DaemonRequest::WatchProject { root_path: root })?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&project)?);
+    } else {
+        println!("Memantau: {}", project.root_path);
+        println!("  Project : {} ({})", project.name, project.id);
+        println!("  Snapshot: {}", project.snapshot_count);
+    }
+    Ok(0)
+}
+
+fn cmd_unwatch(path: &std::path::Path, json: bool) -> Result<i32> {
+    let root = resolve_root(path).unwrap_or_else(|_| path.to_path_buf());
+    let data = call_ok(DaemonRequest::UnwatchProject { root_path: root })?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&data)?);
+    } else if data.get("unwatched").and_then(|v| v.as_bool()).unwrap_or(false) {
+        println!("Berhenti memantau: {}", data.get("root_path").and_then(|v| v.as_str()).unwrap_or("?"));
+    } else {
+        println!("Project tersebut tidak sedang dipantau.");
+    }
+    Ok(0)
+}
+
+fn cmd_checkpoint(
+    path: &std::path::Path,
+    source: &str,
+    reason: Option<String>,
+    run_id: Option<String>,
+    json: bool,
+) -> Result<i32> {
+    let root = resolve_root(path)?;
+    let snapshot: Snapshot = expect_ok(DaemonRequest::CreateCheckpoint {
+        root_path: root,
+        source: source.to_string(),
+        label: reason,
+        run_id,
+    })?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&snapshot)?);
+    } else {
+        println!(
+            "Checkpoint #{} tersimpan — {}",
+            snapshot.id, snapshot.summary
+        );
+        if let Some(label) = &snapshot.label {
+            println!("  Label  : {label}");
+        }
+        println!(
+            "  Waktu  : {}  Sumber: {}",
+            format_datetime(snapshot.created_at),
+            snapshot.source
+        );
+        println!(
+            "  File   : {} dilacak, {} berubah",
+            snapshot.files.len(),
+            snapshot.changed_count
+        );
+    }
+    Ok(0)
+}
+
+fn cmd_list(path: &std::path::Path, limit: usize, json: bool) -> Result<i32> {
+    let root = resolve_root(path)?;
+    let snapshots: Vec<Snapshot> =
+        match expect_ok(DaemonRequest::ListSnapshots { root_path: root, limit }) {
+            Ok(snapshots) => snapshots,
+            Err(err) if err.to_string().contains("belum terdaftar") => {
+                // A folder Snapback has never seen is not an error for `list`.
+                if json {
+                    println!("[]");
+                } else {
+                    println!(
+                        "Belum ada snapshot. Jalankan `snapback watch` atau `snapback checkpoint`."
+                    );
+                }
+                return Ok(0);
+            }
+            Err(err) => return Err(err),
+        };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&snapshots)?);
+        return Ok(0);
+    }
+    if snapshots.is_empty() {
+        println!("Belum ada snapshot. Jalankan `snapback watch` atau `snapback checkpoint`.");
+        return Ok(0);
+    }
+    for snapshot in &snapshots {
+        let (added, modified, deleted) = kind_counts(snapshot);
+        let tags = match (snapshot.is_safety_backup, snapshot.label.as_deref()) {
+            (true, _) => " [safety]".to_string(),
+            (false, Some(label)) if !label.is_empty() => format!(" [\"{label}\"]"),
+            _ => String::new(),
+        };
+        println!(
+            "#{}  {}  ({}){}{}",
+            snapshot.id,
+            format_datetime(snapshot.created_at),
+            snapshot.source,
+            tags,
+            if snapshot.run_id.is_some() { " [run]" } else { "" }
+        );
+        println!("    {}", snapshot.summary);
+        if !snapshot.changes.is_empty() {
+            println!(
+                "    +{added} baru  ~{modified} diubah  -{deleted} dihapus"
+            );
+            for change in snapshot.changes.iter().take(12) {
+                println!(
+                    "      {} {} ({})",
+                    change_marker(change.kind),
+                    change.rel_path,
+                    change_label(change.kind)
+                );
+            }
+            if snapshot.changes.len() > 12 {
+                println!("      … dan {} file lainnya", snapshot.changes.len() - 12);
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn cmd_diff(path: &std::path::Path, snapshot_id: i64, json: bool) -> Result<i32> {
+    let root = resolve_root(path)?;
+    let diff: SnapshotDiff = expect_ok(DaemonRequest::GetSnapshotDiff {
+        root_path: root,
+        snapshot_id,
+    })?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&diff)?);
+        return Ok(0);
+    }
+    if diff.files.is_empty() {
+        println!("Snapshot #{} tidak mengubah file apa pun.", diff.snapshot_id);
+        return Ok(0);
+    }
+    for file in &diff.files {
+        println!(
+            "{} {} ({})",
+            change_marker(file.change),
+            file.rel_path,
+            change_label(file.change)
+        );
+        println!("{}", file.diff);
+    }
+    Ok(0)
+}
+
+fn cmd_runs(path: &std::path::Path, limit: usize, json: bool) -> Result<i32> {
+    let root = resolve_root(path)?;
+    let runs: Vec<RunInfo> = expect_ok(DaemonRequest::ListRuns {
+        root_path: root,
+        limit,
+    })?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&runs)?);
+        return Ok(0);
+    }
+    if runs.is_empty() {
+        println!("Belum ada sesi agent yang tercatat.");
+        return Ok(0);
+    }
+    for run in &runs {
+        println!(
+            "{}  {}  {}{}",
+            run.id,
+            if run.active { "AKTIF" } else { "selesai" },
+            run.actor,
+            run.parent_run_id
+                .as_ref()
+                .map(|p| format!("  (induk: {p})"))
+                .unwrap_or_default()
+        );
+        if let Some(summary) = &run.task_summary {
+            println!("    Tugas: {summary}");
+        }
+        if !run.touched_files.is_empty() {
+            println!("    File tersentuh:");
+            for change in &run.touched_files {
+                println!(
+                    "      {} {} ({})",
+                    change_marker(change.kind),
+                    change.rel_path,
+                    change_label(change.kind)
+                );
+            }
+        }
+    }
+    Ok(0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_restore(
+    snapshot_id: Option<i64>,
+    path: &std::path::Path,
+    files: Vec<PathBuf>,
+    run: Option<String>,
+    force: bool,
+    ignore_active: bool,
+    json: bool,
+) -> Result<i32> {
+    let root = resolve_root(path)?;
+    let scope = if let Some(run_id) = run {
+        RestoreScope::UndoRun { run_id }
+    } else if !files.is_empty() {
+        RestoreScope::OnlyFiles {
+            rel_paths: files.clone(),
+        }
+    } else {
+        RestoreScope::FullProject
+    };
+    // With `--run`, `--files` narrows the undo to specific files of that run.
+    let filter_rel_paths = if matches!(scope, RestoreScope::UndoRun { .. }) && !files.is_empty() {
+        Some(files.clone())
+    } else {
+        None
+    };
+    let target_snapshot_id = match (&scope, snapshot_id) {
+        (RestoreScope::UndoRun { .. }, _) => snapshot_id.unwrap_or(0),
+        (_, Some(id)) => id,
+        (_, None) => bail!("ID snapshot wajib diisi (kecuali memakai --run)"),
+    };
+
+    let request = DaemonRequest::Restore {
+        root_path: root,
+        target_snapshot_id,
+        scope,
+        force_overwrite_conflicts: force,
+        ignore_active_edits: ignore_active,
+        filter_rel_paths,
+    };
+
+    match call_raw(&request)? {
+        DaemonResponse::Ok { data } => {
+            let result: RestoreResult = serde_json::from_value(data)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!("Berhasil! {}", result.summary);
+                if !result.restored_files.is_empty() {
+                    println!("  Dipulihkan : {}", result.restored_files.join(", "));
+                }
+                if !result.deleted_files.is_empty() {
+                    println!("  Dihapus    : {}", result.deleted_files.join(", "));
+                }
+                if !result.skipped_files.is_empty() {
+                    println!("  Dilewati   : {}", result.skipped_files.join(", "));
+                }
+                if let Some(safety) = result.safety_backup_id {
+                    println!("  Safety backup: #{safety}");
+                }
+                if let Some(post) = result.post_restore_snapshot_id {
+                    println!("  Snapshot baru: #{post}");
+                }
+                println!("\n--- Pesan untuk AI ---\n{}", result.message_for_ai);
+            }
+            Ok(0)
+        }
+        DaemonResponse::Conflict { conflicts } => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "status": "conflict",
+                        "conflicts": conflicts,
+                    }))?
+                );
+            } else {
+                print_conflicts(&conflicts);
+            }
+            Ok(2)
+        }
+        DaemonResponse::ActiveEditWarning { last_activity_ms } => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "status": "active_edit_warning",
+                        "last_activity_ms": last_activity_ms,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Peringatan: agent sepertinya masih menulis (aktivitas file terakhir {} ms lalu).",
+                    last_activity_ms
+                );
+                println!("Tunggu beberapa detik lalu coba lagi, atau jalankan ulang dengan --ignore-active.");
+            }
+            Ok(3)
+        }
+        DaemonResponse::Err { message } => bail!("{message}"),
+    }
+}
+
+fn print_conflicts(conflicts: &[ConflictFile]) {
+    println!("Konflik terdeteksi — file berikut sudah berubah lagi setelah sesi tersebut:");
+    for conflict in conflicts {
+        println!(
+            "  - {} (sekarang: {}, diharapkan: {}) — {}",
+            conflict.rel_path,
+            short_hash(&conflict.current_hash),
+            short_hash(&conflict.expected_hash),
+            conflict.reason
+        );
+    }
+    println!("Jalankan ulang dengan --force untuk menimpa perubahan tersebut, atau pilih file lain dengan --files (hanya untuk restore snapshot).");
+}
+
+fn cmd_run(root: &std::path::Path, command: Vec<String>) -> Result<i32> {
+    let root = resolve_root(root)?;
+    let program = command
+        .first()
+        .cloned()
+        .ok_or_else(|| anyhow!("perintah kosong; contoh: snapback run -- opencode"))?;
+
+    let _: ProjectInfo = expect_ok(DaemonRequest::WatchProject {
+        root_path: root.clone(),
+    })?;
+    let _: Snapshot = expect_ok(DaemonRequest::CreateCheckpoint {
+        root_path: root.clone(),
+        source: "cli:wrap".to_string(),
+        label: Some(format!("Sebelum menjalankan {program}")),
+        run_id: None,
+    })?;
+    let _: ProjectInfo = expect_ok(DaemonRequest::SetActiveAgent {
+        root_path: root.clone(),
+        agent_name: Some(program.clone()),
+    })?;
+
+    let parent_run_id = std::env::var("SNAPBACK_SESSION_ID")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            std::env::var("SNAPBACK_RUN_ID")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        });
+    let run: RunInfo = expect_ok(DaemonRequest::BeginRun {
+        root_path: root.clone(),
+        parent_run_id,
+        actor: program.clone(),
+        task_summary: Some(format!("Menjalankan {program}")),
+    })?;
+
+    let spawn_result = Command::new(&program)
+        .args(&command[1..])
+        .env("SNAPBACK_SESSION_ID", &run.id)
+        .env("SNAPBACK_RUN_ID", &run.id)
+        .env("SNAPBACK_PROJECT_ROOT", &root)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn();
+
+    let mut child = match spawn_result {
+        Ok(child) => child,
+        Err(err) => {
+            let _ = call_ok(DaemonRequest::EndRun {
+                run_id: run.id.clone(),
+            });
+            let _ = call_ok(DaemonRequest::SetActiveAgent {
+                root_path: root,
+                agent_name: None,
+            });
+            bail!("gagal menjalankan `{program}`: {err}");
+        }
+    };
+
+    let status = child.wait();
+    if let Err(err) = call_ok(DaemonRequest::EndRun {
+        run_id: run.id.clone(),
+    }) {
+        eprintln!("Snapback: gagal menutup sesi {}: {err}", run.id);
+    }
+    let _ = call_ok(DaemonRequest::SetActiveAgent {
+        root_path: root,
+        agent_name: None,
+    });
+
+    let status = status.context("gagal menunggu proses agent selesai")?;
+    Ok(status.code().unwrap_or(1))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_hook(
+    event: HookEvent,
+    path: &std::path::Path,
+    actor: Option<String>,
+    parent_run: Option<String>,
+    run_id: Option<String>,
+    task: Option<String>,
+    json: bool,
+) -> Result<i32> {
+    let root = resolve_root(path)?;
+    let actor = actor
+        .or_else(|| std::env::var("SNAPBACK_AGENT").ok())
+        .filter(|a| !a.trim().is_empty())
+        .unwrap_or_else(|| "subagent".to_string());
+
+    match event {
+        HookEvent::SubagentStart => {
+            let parent = parent_run
+                .or_else(|| std::env::var("SNAPBACK_RUN_ID").ok())
+                .or_else(|| std::env::var("SNAPBACK_SESSION_ID").ok())
+                .filter(|v| !v.trim().is_empty());
+            let run: RunInfo = expect_ok(DaemonRequest::BeginRun {
+                root_path: root,
+                parent_run_id: parent,
+                actor,
+                task_summary: task,
+            })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&run)?);
+            } else {
+                // Only the run ID goes to stdout so hooks can capture it:
+                // RUN_ID=$(snapback hook --event subagent-start --actor ui-fixer)
+                println!("{}", run.id);
+            }
+            Ok(0)
+        }
+        HookEvent::SubagentEnd => {
+            let resolved_run = match run_id
+                .or_else(|| std::env::var("SNAPBACK_RUN_ID").ok())
+                .or_else(|| std::env::var("SNAPBACK_SUBAGENT_RUN_ID").ok())
+                .filter(|v| !v.trim().is_empty())
+            {
+                Some(id) => id,
+                None => {
+                    let parent = parent_run
+                        .or_else(|| std::env::var("SNAPBACK_RUN_ID").ok())
+                        .or_else(|| std::env::var("SNAPBACK_SESSION_ID").ok())
+                        .filter(|v| !v.trim().is_empty());
+                    let runs: Vec<RunInfo> = expect_ok(DaemonRequest::ListRuns {
+                        root_path: root,
+                        limit: 100,
+                    })?;
+                    let active: Vec<&RunInfo> = runs.iter().filter(|r| r.active).collect();
+                    let candidate = if let Some(parent) = parent {
+                        active
+                            .iter()
+                            .filter(|r| r.parent_run_id.as_deref() == Some(parent.as_str()))
+                            .filter(|r| {
+                                actor == "subagent"
+                                    || r.actor == actor
+                                    || r.actor.ends_with(&format!("/{actor}"))
+                            })
+                            .max_by_key(|r| r.started_at)
+                            .copied()
+                    } else {
+                        None
+                    };
+                    let candidate = candidate.or_else(|| {
+                        if active.len() == 1 {
+                            Some(active[0])
+                        } else {
+                            None
+                        }
+                    });
+                    match candidate {
+                        Some(run) => run.id.clone(),
+                        None => bail!(
+                            "tidak dapat menentukan run subagent yang aktif; berikan --run-id secara eksplisit"
+                        ),
+                    }
+                }
+            };
+            let run: RunInfo = expect_ok(DaemonRequest::EndRun {
+                run_id: resolved_run,
+            })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&run)?);
+            } else {
+                println!("Sesi {} selesai ({} file tersentuh).", run.actor, run.touched_files.len());
+            }
+            Ok(0)
+        }
+    }
+}
+
+fn cmd_gc(json: bool) -> Result<i32> {
+    let stats: GcStats = expect_ok(DaemonRequest::Gc)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&stats)?);
+    } else {
+        println!(
+            "GC selesai: {} snapshot dihapus, {} blob yatim dihapus ({} byte dibebaskan).",
+            stats.snapshots_deleted, stats.blobs_deleted, stats.bytes_reclaimed
+        );
+    }
+    Ok(0)
+}
+
+fn cmd_mcp_config(client: Option<String>, install: bool, json: bool) -> Result<i32> {
+    mcp_config::run(client, install, json)
+}

@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/snapback-protocol",
+    "crates/snapback-core",
+    "crates/snapback-daemon",
+    "crates/snapback-cli",
+]
+exclude = ["apps/desktop/src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+snapback-protocol = { path = "crates/snapback-protocol" }
+snapback-core = { path = "crates/snapback-core" }
+snapback-daemon = { path = "crates/snapback-daemon" }
+anyhow = "1"
+blake3 = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4", features = ["derive"] }
+directories = "6"
+ignore = "0.4"
+interprocess = { version = "2", features = ["tokio"] }
+notify = "8"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+zstd = "0.13"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

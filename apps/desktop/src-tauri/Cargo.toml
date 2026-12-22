@@ -1,0 +1,29 @@
+[package]
+name = "snapback-desktop"
+version = "0.1.0"
+description = "Snapback desktop — mesin waktu lokal untuk vibe coding & multi-agent AI"
+authors = ["Snapback"]
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "snapback_desktop_lib"
+# `cdylib` is only needed for mobile targets. Omitting it also avoids GNU ld
+# failing on Windows with "export ordinal too large" when linking the DLL.
+crate-type = ["staticlib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+snapback-protocol = { path = "../../../crates/snapback-protocol" }
+snapback-core = { path = "../../../crates/snapback-core" }
+snapback-daemon = { path = "../../../crates/snapback-daemon" }
+interprocess = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-dialog = "2"
+
+[workspace]
