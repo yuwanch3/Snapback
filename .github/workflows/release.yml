@@ -145,11 +145,16 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: List release assets
-        run: find release-assets -maxdepth 1 -type f -printf '%f  %s bytes\n' | sort
+      # Artifacts keep the repo-relative folder layout (dist/..., apps/...),
+      # so flatten everything into one folder before uploading.
+      - name: Flatten release assets
+        run: |
+          mkdir -p upload
+          find release-assets -type f -exec cp {} upload/ \;
+          find upload -maxdepth 1 -type f -printf '%f  %s bytes\n' | sort
 
       - uses: softprops/action-gh-release@v2
         with:
           name: Snapback ${{ github.ref_name }}
           generate_release_notes: true
-          files: release-assets/*
+          files: upload/*
