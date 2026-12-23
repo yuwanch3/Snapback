@@ -18,8 +18,8 @@ Semua berjalan 100% lokal dan offline: tanpa cloud, tanpa API key, tanpa LLM. Ri
 - **Wrapper & hook** — `snapback run -- <agent>` mewariskan `SNAPBACK_SESSION_ID`; `snapback hook --event subagent-start|subagent-end` mencatat hierarki run/subagent.
 - **MCP server** — `snapback mcp` lewat stdio JSON-RPC 2.0, semua log ke `stderr`.
 - **Asisten config MCP** — `snapback mcp-config` mendeteksi config Claude Desktop, Claude Code, OpenCode, Cursor, Windsurf, Codex CLI; merge tanpa menghapus isi yang ada dan selalu membuat backup.
-- **GC & retensi** — hapus snapshot tak berlabel yang lebih tua dari 30 hari atau saat anggaran 2 GB/proyek terlampaui; snapshot berlabel dan snapshot terbaru selalu dipertahankan; blob yatim dan trash lama dibersihkan.
-- **Aplikasi desktop Tauri v2** — tray popover, timeline slider, kartu ringkasan, tampilan subagent + selective undo, modal konflik, tombol "Copy pesan untuk AI", helper MCP, dan toggle autostart.
+- **GC & retensi** — hapus snapshot tak berlabel yang lebih tua dari 30 hari atau saat anggaran 2 GB/proyek terlampaui; snapshot berlabel, snapshot yang **disimpan permanen** (bintang), dan snapshot terbaru selalu dipertahankan; blob yatim dan trash lama dibersihkan.
+- **Aplikasi desktop Tauri v2** — tray popover, timeline slider, kartu ringkasan, tombol bintang **"Simpan permanen"**, badge "Disimpan", filter "Disimpan", editor label pada snapshot lama, tampilan subagent + selective undo, modal konflik, tombol "Copy pesan untuk AI", helper MCP, dan toggle autostart.
 
 ## Struktur repositori
 
@@ -70,6 +70,10 @@ cd ~/proyek-kamu
 snapback watch                                   # mulai memantau folder ini
 snapback list                                    # daftar snapshot (terbaru dulu)
 snapback diff 2                                  # diff baris untuk snapshot #2
+snapback pin 3                                   # simpan permanen (tidak akan dihapus GC)
+snapback unpin 3                                 # lepas simpanan permanen
+snapback label 3 "Arsip sebelum redesign"        # beri / ubah label snapshot lama
+snapback label 3 --clear                         # hapus label
 
 # edit file / jalankan agent ...
 snapback checkpoint --reason "Sebelum refactor"  # checkpoint manual (label bebas)
@@ -92,7 +96,7 @@ snapback gc                                      # bersihkan snapshot lama + blo
 snapback status                                  # status daemon + project terdaftar
 ```
 
-Semua perintah menerima `--json` (global) untuk output mesin. `snapback watch`, `checkpoint`, `list`, `diff`, `restore`, `run`, `hook`, `runs`, `gc`, `status`, `mcp-config` menerima `--path`/`--root` bila dijalankan di luar folder proyek.
+Semua perintah menerima `--json` (global) untuk output mesin. `snapback watch`, `checkpoint`, `pin`, `unpin`, `label`, `list`, `diff`, `restore`, `run`, `hook`, `runs`, `gc`, `status`, `mcp-config` menerima `--path`/`--root` bila dijalankan di luar folder proyek.
 
 ### Kode keluar `restore`
 
@@ -136,13 +140,13 @@ snapback (CLI / MCP / Desktop)  ──IPC lokal──▶  snapbackd  ──▶  
                                                     └── notify watcher per project
 ```
 
-- **IPC**: Named Pipe `snapbackd-<user>` di Windows; Unix domain socket `<data_dir>/run/<endpoint>.sock` di Unix. Pesan berupa satu baris JSON (`DaemonRequest` → `DaemonResponse`). Event streaming memakai request `SubscribeEvents { root_path }` (event: `snapshot_created`, `run_started`, `run_ended`, `restore_completed`, `watcher_error`, `projects_changed`).
+- **IPC**: Named Pipe `snapbackd-<user>` di Windows; Unix domain socket `<data_dir>/run/<endpoint>.sock` di Unix. Pesan berupa satu baris JSON (`DaemonRequest` → `DaemonResponse`). Event streaming memakai request `SubscribeEvents { root_path }` (event: `snapshot_created`, `snapshot_updated`, `run_started`, `run_ended`, `restore_completed`, `watcher_error`, `projects_changed`).
 - **Single instance**: `snapbackd` mengambil lock `<data_dir>/run/daemon.lock` dan menulis `daemon.pid`; socket Unix basi dibersihkan otomatis saat start.
 - **Watcher**: hard-ignore `.git`, `node_modules`, `target`, `.next`, `dist`, `build`, `__pycache__`, `.venv`, `.snapback`; menghormati `.gitignore`; melewati file > 15 MB; symlink tidak diikuti.
-- **Snapshot**: manifest `snapshot_files` mencatat `rel_path`, `blob_hash`, `size_bytes`, `is_executable`. Perubahan dihitung relatif terhadap snapshot sebelumnya saat `list`/`diff`.
+- **Snapshot**: manifest `snapshot_files` mencatat `rel_path`, `blob_hash`, `size_bytes`, `is_executable`; tabel `snapshots` punya kolom `label` (catatan manual) dan `pinned` (disimpan permanen). Perubahan dihitung relatif terhadap snapshot sebelumnya saat `list`/`diff`.
 - **Restore**: `paused` flag per project mencegah feedback loop; file yang ditambahkan setelah target dipindah ke `<data_dir>/trash/<project_id>/<timestamp>/<rel_path>` (tidak dihapus); file yang dikunci editor di-retry 3× dengan jeda 100 ms; mode executable dipulihkan di Unix.
 - **UndoRun**: file yang disentuh = selisih `snap_before` dan `snap_after` milik run; hash disk saat ini dibandingkan dengan `snap_after` untuk mendeteksi konflik; `filter_rel_paths` membatasi undo ke sebagian file.
-- **GC**: default retensi 30 hari dan anggaran 2 GB/proyek; snapshot berlabel (non-safety) dan snapshot terbaru selalu dipertahankan; blob yatim dan folder trash yang lebih tua dari masa retensi dihapus. Daemon menjalankan auto-GC berkala (`auto_gc: true`, tiap 3600 dtk).
+- **GC**: default retensi 30 hari dan anggaran 2 GB/proyek; snapshot berlabel (non-safety), snapshot yang disimpan permanen (`pinned`), dan snapshot terbaru selalu dipertahankan; blob yatim dan folder trash yang lebih tua dari masa retensi dihapus. Daemon menjalankan auto-GC berkala (`auto_gc: true`, tiap 3600 dtk).
 
 ## Rilis otomatis (GitHub Actions)
 
@@ -158,7 +162,7 @@ snapback (CLI / MCP / Desktop)  ──IPC lokal──▶  snapbackd  ──▶  
 
   Semua aset diunggah ke tab **Releases** pada tag tersebut. Build macOS tidak di-sign/notarize (Gatekeeper akan menandai aplikasi dari internet; buka lewat *Open Anyway* atau build sendiri).
 
-Untuk membuat rilis: `git tag v0.1.0 && git push origin v0.1.0`.
+Untuk membuat rilis: `git tag v0.2.0 && git push origin v0.2.0`.
 
 ## Lokasi data & konfigurasi
 
@@ -219,7 +223,7 @@ Variabel lingkungan yang dikenali:
 
 ## Aplikasi desktop (`apps/desktop`)
 
-Tauri v2 + React 18 + TypeScript + Tailwind. Isi UI: pemilih project + indikator status (`Watching` / `Agent active`), timeline slider horizontal, kartu ringkasan (`14:22 — 8 menit lalu` + badge `+ Baru` `~ Diubah` `- Dihapus`), tombol **"Balikin ke Titik Ini"**, tampilan diperluas dengan daftar subagent + **"Batalkan bagian ini saja"** + checkbox per file, modal konflik, tombol **"Copy pesan untuk AI"**, helper MCP 1-klik (backup + JSON merge), dan toggle *"Jalankan saat komputer menyala"* (`tauri-plugin-autostart`).
+Tauri v2 + React 18 + TypeScript + Tailwind. Isi UI: pemilih project + indikator status (`Watching` / `Agent active`), timeline slider horizontal (penanda khusus untuk snapshot yang disimpan permanen), filter **Semua / Disimpan**, kartu ringkasan (`14:22 — 8 menit lalu` + badge `+ Baru` `~ Diubah` `- Dihapus`, tombol bintang **"Simpan permanen"**, badge **"Disimpan"**, dan label), editor label untuk snapshot lama di panel detail, tombol **"Balikin ke Titik Ini"**, tampilan diperluas dengan daftar subagent + **"Batalkan bagian ini saja"** + checkbox per file, modal konflik, tombol **"Copy pesan untuk AI"**, helper MCP 1-klik (backup + JSON merge), dan toggle *"Jalankan saat komputer menyala"* (`tauri-plugin-autostart`).
 
 ```powershell
 cd apps\desktop
@@ -234,24 +238,24 @@ Copy-Item ..\..\target\release\snapback.exe src-tauri\binaries\snapback-<target-
 
 Contoh nama file sidecar di mesin pengembangan: `snapback-x86_64-pc-windows-gnu.exe` dan `snapback-x86_64-pc-windows-msvc.exe` (keduanya sudah ada di `apps/desktop/src-tauri/binaries/`). Rust shell Tauri berada di workspace terpisah (`[workspace]` di `apps/desktop/src-tauri/Cargo.toml`) dengan `snapback` sebagai `externalBin`; `build.rs` mengekspor `SNAPBACK_TARGET_TRIPLE` dari `TARGET`.
 
-Command Tauri yang dipakai frontend (`apps/desktop/src/api.ts` → `src-tauri/src/lib.rs`): `bootstrap`, `list_projects`, `ensure_project`, `watch_project`, `unwatch_project`, `list_snapshots`, `list_runs`, `snapshot_diff`, `create_checkpoint`, `restore`, `gc`, `mcp_plan`, `mcp_install`, `set_autostart`, `hide_to_tray`, `open_data_dir`. Event daemon (`snapshot_created`, `run_started`, `run_ended`, `restore_completed`, `watcher_error`, `projects_changed`) diteruskan ke frontend lewat event Tauri `snapback://event`.
+Command Tauri yang dipakai frontend (`apps/desktop/src/api.ts` → `src-tauri/src/lib.rs`): `bootstrap`, `list_projects`, `ensure_project`, `watch_project`, `unwatch_project`, `list_snapshots`, `list_runs`, `snapshot_diff`, `set_snapshot_pinned`, `set_snapshot_label`, `create_checkpoint`, `restore`, `gc`, `mcp_plan`, `mcp_install`, `set_autostart`, `hide_to_tray`, `open_data_dir`. Event daemon (`snapshot_created`, `snapshot_updated`, `run_started`, `run_ended`, `restore_completed`, `watcher_error`, `projects_changed`) diteruskan ke frontend lewat event Tauri `snapback://event`.
 
 ## Pengujian
 
 ```bash
-cargo test --workspace       # 33 test (7 unit CLI + 4 integrasi MCP + 6 unit core + 14 integrasi core + 2 unit daemon)
+cargo test --workspace       # 36 test (7 unit CLI + 4 integrasi MCP + 2 unit protocol + 7 unit core + 16 integrasi core)
 cd apps/desktop && npm run build
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e-cli.ps1   # E2E CLI + daemon (Windows)
 ```
 
-Cakupan E2E (`scripts\e2e-cli.ps1`, 92 pemeriksaan): watch + checkpoint, deteksi perubahan, watcher otomatis, list + diff, restore penuh (safety snapshot, trash, file sensitif utuh), peringatan edit aktif (exit 3), restore selektif `--files`, `run` + undo run + konflik (exit 2) + `--force`, hook subagent + undo sebagian file, GC, status, dan helper `mcp-config` (deteksi, pratinjau tanpa menulis, backup, merge yang mempertahankan config user, idempoten, TOML Codex, penolakan client tak dikenal). Uji MCP ada di `crates/snapback-cli/tests/mcp_tests.rs`.
+Cakupan E2E (`scripts\e2e-cli.ps1`, 99 pemeriksaan): watch + checkpoint, deteksi perubahan, watcher otomatis, list + diff, `pin` / `unpin` / `label` (termasuk `--clear`), restore penuh (safety snapshot, trash, file sensitif utuh), peringatan edit aktif (exit 3), restore selektif `--files`, `run` + undo run + konflik (exit 2) + `--force`, hook subagent + undo sebagian file, GC, status, dan helper `mcp-config` (deteksi, pratinjau tanpa menulis, backup, merge yang mempertahankan config user, idempoten, TOML Codex, penolakan client tak dikenal). Uji MCP ada di `crates/snapback-cli/tests/mcp_tests.rs`.
 
 Hasil verifikasi terakhir di mesin pengembangan (Windows, target `x86_64-pc-windows-gnu`):
 
 | Pemeriksaan | Hasil |
 |---|---|
-| `cargo test --workspace` | 33 lulus, 0 gagal |
-| `scripts\e2e-cli.ps1` | 92/92 lulus |
+| `cargo test --workspace` | 36 lulus, 0 gagal |
+| `scripts\e2e-cli.ps1` | 99/99 lulus |
 | `cargo check` di `apps/desktop/src-tauri` | lulus, tanpa warning |
 | `cargo build` di `apps/desktop/src-tauri` | lulus (debug; 1 warning linker *manifests*) |
 | Smoke test exe desktop (9 dtk, data dir terisolasi) | jendela tetap hidup, `snapbackd` ter-spawn, `snapback.db` dibuat |

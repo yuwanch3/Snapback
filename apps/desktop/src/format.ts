@@ -112,6 +112,17 @@ export function sourceLabel(source: string): string {
   return source;
 }
 
+/** Snapshots protected from GC: pinned by the user or carrying a manual label. */
+export function isSnapshotSaved(snapshot: {
+  pinned: boolean;
+  label: string | null;
+  is_safety_backup: boolean;
+}): boolean {
+  if (snapshot.pinned) return true;
+  const label = snapshot.label?.trim();
+  return Boolean(label) && !snapshot.is_safety_backup;
+}
+
 export function shortHash(hash: string | null | undefined): string {
   if (!hash) return "(tidak ada)";
   return hash.length > 12 ? `${hash.slice(0, 12)}…` : hash;

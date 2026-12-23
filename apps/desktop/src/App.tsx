@@ -10,7 +10,7 @@ import type {
   RunInfo,
   Snapshot,
 } from "./types";
-import { errorText, formatClock } from "./format";
+import { errorText, formatClock, isSnapshotSaved } from "./format";
 import { Timeline } from "./components/Timeline";
 import { SnapshotCard } from "./components/SnapshotCard";
 import { DetailPanel } from "./components/DetailPanel";
@@ -29,6 +29,7 @@ import {
   IconPlug,
   IconRefresh,
   IconShield,
+  IconStar,
   IconX,
   Logo,
   Spinner,
@@ -78,6 +79,7 @@ export default function App() {
   const [runs, setRuns] = useState<RunInfo[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [filter, setFilter] = useState<"all" | "saved">("all");
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -210,6 +212,7 @@ export default function App() {
   // Load snapshots + runs whenever the active project root changes.
   useEffect(() => {
     setExpanded(false);
+    setFilter("all");
     setConflict(null);
     setActiveWarn(null);
     setResult(null);
@@ -338,6 +341,7 @@ export default function App() {
     onDaemonEvent((event) => {
       switch (event.event) {
         case "snapshot_created":
+        case "snapshot_updated":
         case "run_started":
         case "run_ended":
         case "restore_completed":
@@ -386,6 +390,22 @@ export default function App() {
     setSelectedId(id);
   }, []);
 
+  // Keep the selection valid when the "Disimpan" filter hides it or a snapshot disappears.
+  useEffect(() => {
+    const pool = filter === "saved" ? snapshots.filter(isSnapshotSaved) : snapshots;
+    if (pool.length === 0) {
+      if (selectedId !== null) {
+        selectedIdRef.current = null;
+        setSelectedId(null);
+      }
+      return;
+    }
+    if (selectedId !== null && pool.some((snapshot) => snapshot.id === selectedId)) return;
+    const next = pool[0].id;
+    selectedIdRef.current = next;
+    setSelectedId(next);
+  }, [filter, snapshots, selectedId]);
+
   const resumeWatch = useCallback(async () => {
     if (!activeProject) return;
     setBusy("watch");
@@ -420,6 +440,52 @@ export default function App() {
       setBusy(null);
     }
   }, [busy, pushToast, refreshActive, refreshProjectsQuiet]);
+
+  const handleTogglePinned = useCallback(
+    async (snapshot: Snapshot) => {
+      const root = activeRootRef.current;
+      if (!root || busy) return;
+      setBusy("pin");
+      try {
+        const updated = await api.setSnapshotPinned(root, snapshot.id, !snapshot.pinned);
+        pushToast(
+          "success",
+          updated.pinned
+            ? `Titik #${snapshot.id} disimpan permanen dan aman dari pembersihan otomatis.`
+            : `Titik #${snapshot.id} tidak lagi disimpan permanen.`,
+        );
+        await refreshActive("keep", true);
+      } catch (err) {
+        pushToast("error", `Gagal mengubah status simpan: ${errorText(err)}`);
+      } finally {
+        setBusy(null);
+      }
+    },
+    [busy, pushToast, refreshActive],
+  );
+
+  const handleSaveLabel = useCallback(
+    async (snapshot: Snapshot, label: string | null) => {
+      const root = activeRootRef.current;
+      if (!root || busy) return;
+      setBusy("label");
+      try {
+        await api.setSnapshotLabel(root, snapshot.id, label);
+        pushToast(
+          "success",
+          label
+            ? `Label titik #${snapshot.id} disimpan.`
+            : `Label titik #${snapshot.id} dihapus.`,
+        );
+        await refreshActive("keep", true);
+      } catch (err) {
+        pushToast("error", `Gagal menyimpan label: ${errorText(err)}`);
+      } finally {
+        setBusy(null);
+      }
+    },
+    [busy, pushToast, refreshActive],
+  );
 
   const executeRestore = useCallback(
     async (pending: PendingRestore) => {
@@ -562,7 +628,12 @@ export default function App() {
     });
   }, [pushToast]);
 
-  const chronological = useMemo(() => [...snapshots].reverse(), [snapshots]);
+  const savedCount = useMemo(() => snapshots.filter(isSnapshotSaved).length, [snapshots]);
+  const visibleSnapshots = useMemo(
+    () => (filter === "saved" ? snapshots.filter(isSnapshotSaved) : snapshots),
+    [snapshots, filter],
+  );
+  const chronological = useMemo(() => [...visibleSnapshots].reverse(), [visibleSnapshots]);
   const restoring = busy === "restore";
   const isBusy = busy !== null;
 
@@ -667,12 +738,55 @@ export default function App() {
           nowMs={nowMs}
         />
 
-        <div className="flex items-center justify-between gap-2 px-1 pt-1">
-          <h2 className="text-[11px] font-semibold uppercase tracking-wider text-ink-400">
-            Riwayat titik aman
-          </h2>
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] text-ink-400">{snapshots.length} titik terbaru</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 pt-1">
+          <div className="min-w-0">
+            <h2 className="text-[11px] font-semibold uppercase tracking-wider text-ink-400">
+              Riwayat titik aman
+            </h2>
+            <span className="text-[11px] text-ink-500">
+              {filter === "saved"
+                ? `${visibleSnapshots.length} dari ${snapshots.length} titik`
+                : `${snapshots.length} titik terbaru`}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="inline-flex rounded-lg border border-ink-700 bg-ink-900 p-0.5"
+              role="group"
+              aria-label="Saring riwayat"
+            >
+              <button
+                type="button"
+                onClick={() => setFilter("all")}
+                aria-pressed={filter === "all"}
+                className={cx(
+                  "rounded-md px-2 py-1 text-[11px] font-medium transition",
+                  filter === "all"
+                    ? "bg-ink-700 text-ink-100"
+                    : "text-ink-400 hover:text-ink-200",
+                )}
+              >
+                Semua
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFilter("saved");
+                  setExpanded(false);
+                }}
+                aria-pressed={filter === "saved"}
+                title="Hanya tampilkan snapshot yang disimpan permanen atau berlabel"
+                className={cx(
+                  "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition",
+                  filter === "saved"
+                    ? "bg-amber-400/15 text-amber-300"
+                    : "text-ink-400 hover:text-ink-200",
+                )}
+              >
+                <IconStar filled={filter === "saved"} className="h-3 w-3" />
+                Disimpan{savedCount > 0 ? ` (${savedCount})` : ""}
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => void handleCheckpoint()}
@@ -690,42 +804,60 @@ export default function App() {
           </div>
         </div>
 
-        <div className="space-y-2.5">
-          {snapshots.map((snapshot) => {
-            const isSelected = snapshot.id === selectedId;
-            return (
-              <SnapshotCard
-                key={snapshot.id}
-                snapshot={snapshot}
-                selected={isSelected}
-                expanded={expanded}
-                nowMs={nowMs}
-                busy={isBusy}
-                onSelect={() => handleSelect(snapshot.id)}
-                onToggleExpand={() => {
-                  if (isSelected) setExpanded((open) => !open);
-                  else {
-                    handleSelect(snapshot.id);
-                    setExpanded(true);
-                  }
-                }}
-                onRestore={() => requestFullRestore(snapshot)}
-              >
-                {activeRoot && (
-                  <DetailPanel
-                    snapshot={snapshot}
-                    rootPath={activeRoot}
-                    runs={runs}
-                    busy={isBusy}
-                    nowMs={nowMs}
-                    onRestoreFiles={(relPaths) => requestFilesRestore(snapshot, relPaths)}
-                    onUndoRun={(run, files) => requestUndoRun(run, files)}
-                  />
-                )}
-              </SnapshotCard>
-            );
-          })}
-        </div>
+        {visibleSnapshots.length === 0 ? (
+          <section className="rounded-2xl border border-dashed border-ink-700 bg-ink-900/40 px-5 py-8 text-center">
+            <IconStar className="mx-auto h-6 w-6 text-amber-300" />
+            <p className="mt-2 text-sm font-medium text-ink-200">
+              Belum ada titik yang disimpan permanen
+            </p>
+            <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-ink-400">
+              Klik ikon bintang di kartu snapshot atau isi label pada detailnya supaya titik itu
+              tidak dihapus pembersihan otomatis.
+            </p>
+            <Button variant="secondary" className="mt-4 !text-xs" onClick={() => setFilter("all")}>
+              Tampilkan semua titik
+            </Button>
+          </section>
+        ) : (
+          <div className="space-y-2.5">
+            {visibleSnapshots.map((snapshot) => {
+              const isSelected = snapshot.id === selectedId;
+              return (
+                <SnapshotCard
+                  key={snapshot.id}
+                  snapshot={snapshot}
+                  selected={isSelected}
+                  expanded={expanded}
+                  nowMs={nowMs}
+                  busy={isBusy}
+                  onSelect={() => handleSelect(snapshot.id)}
+                  onToggleExpand={() => {
+                    if (isSelected) setExpanded((open) => !open);
+                    else {
+                      handleSelect(snapshot.id);
+                      setExpanded(true);
+                    }
+                  }}
+                  onTogglePinned={() => void handleTogglePinned(snapshot)}
+                  onRestore={() => requestFullRestore(snapshot)}
+                >
+                  {activeRoot && (
+                    <DetailPanel
+                      snapshot={snapshot}
+                      rootPath={activeRoot}
+                      runs={runs}
+                      busy={isBusy}
+                      nowMs={nowMs}
+                      onSaveLabel={(label) => void handleSaveLabel(snapshot, label)}
+                      onRestoreFiles={(relPaths) => requestFilesRestore(snapshot, relPaths)}
+                      onUndoRun={(run, files) => requestUndoRun(run, files)}
+                    />
+                  )}
+                </SnapshotCard>
+              );
+            })}
+          </div>
+        )}
 
         <p className="px-1 pt-1 text-center text-[11px] leading-relaxed text-ink-400">
           Semua data tersimpan lokal di komputermu. Sebelum menimpa file apa pun, Snapback selalu

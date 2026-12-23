@@ -178,6 +178,40 @@ async fn snapshot_diff(root_path: String, snapshot_id: i64) -> Result<SnapshotDi
 }
 
 #[tauri::command]
+async fn set_snapshot_pinned(
+    root_path: String,
+    snapshot_id: i64,
+    pinned: bool,
+) -> Result<Snapshot, String> {
+    blocking(move || {
+        daemon_data(DaemonRequest::SetSnapshotPinned {
+            root_path: PathBuf::from(root_path),
+            snapshot_id,
+            pinned,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_snapshot_label(
+    root_path: String,
+    snapshot_id: i64,
+    label: Option<String>,
+) -> Result<Snapshot, String> {
+    blocking(move || {
+        daemon_data(DaemonRequest::SetSnapshotLabel {
+            root_path: PathBuf::from(root_path),
+            snapshot_id,
+            label: label
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty()),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
 async fn create_checkpoint(root_path: String, label: Option<String>) -> Result<Snapshot, String> {
     blocking(move || {
         daemon_data(DaemonRequest::CreateCheckpoint {
@@ -633,6 +667,8 @@ pub fn run() {
             list_snapshots,
             list_runs,
             snapshot_diff,
+            set_snapshot_pinned,
+            set_snapshot_label,
             create_checkpoint,
             restore,
             gc,

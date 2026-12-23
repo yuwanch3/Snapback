@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS snapshots (
     label            TEXT,
     summary          TEXT NOT NULL,
     changed_count    INTEGER NOT NULL,
-    is_safety_backup INTEGER NOT NULL DEFAULT 0
+    is_safety_backup INTEGER NOT NULL DEFAULT 0,
+    pinned           INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS snapshot_files (
@@ -261,8 +262,8 @@ impl Db {
     ) -> Result<Snapshot, CoreError> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO snapshots (project_id, run_id, created_at, source, label, summary, changed_count, is_safety_backup)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO snapshots (project_id, run_id, created_at, source, label, summary, changed_count, is_safety_backup, pinned)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0)",
             params![
                 project_id,
                 run_id,
@@ -301,6 +302,7 @@ impl Db {
             summary: summary.to_string(),
             changed_count,
             is_safety_backup,
+            pinned: false,
             files: files.to_vec(),
             changes: Vec::new(),
         })
@@ -314,7 +316,7 @@ impl Db {
         let row = self
             .conn
             .query_row(
-                "SELECT id, project_id, run_id, created_at, source, label, summary, changed_count, is_safety_backup
+                "SELECT id, project_id, run_id, created_at, source, label, summary, changed_count, is_safety_backup, pinned
                  FROM snapshots WHERE project_id = ?1 AND id = ?2",
                 params![project_id, snapshot_id],
                 snapshot_from_row,
@@ -336,7 +338,7 @@ impl Db {
         limit: usize,
     ) -> Result<Vec<Snapshot>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, project_id, run_id, created_at, source, label, summary, changed_count, is_safety_backup
+            "SELECT id, project_id, run_id, created_at, source, label, summary, changed_count, is_safety_backup, pinned
              FROM snapshots WHERE project_id = ?1
              ORDER BY created_at DESC, id DESC LIMIT ?2",
         )?;
@@ -365,7 +367,7 @@ impl Db {
         let row = self
             .conn
             .query_row(
-                "SELECT id, project_id, run_id, created_at, source, label, summary, changed_count, is_safety_backup
+                "SELECT id, project_id, run_id, created_at, source, label, summary, changed_count, is_safety_backup, pinned
                  FROM snapshots
                  WHERE project_id = ?1 AND (created_at < ?2 OR (created_at = ?2 AND id < ?3))
                  ORDER BY created_at DESC, id DESC LIMIT 1",
@@ -384,7 +386,7 @@ impl Db {
 
     pub fn snapshots_for_run(&self, run_id: &str) -> Result<Vec<Snapshot>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, project_id, run_id, created_at, source, label, summary, changed_count, is_safety_backup
+            "SELECT id, project_id, run_id, created_at, source, label, summary, changed_count, is_safety_backup, pinned
              FROM snapshots WHERE run_id = ?1
              ORDER BY created_at ASC, id ASC",
         )?;
@@ -405,6 +407,36 @@ impl Db {
             |r| r.get(0),
         )?;
         Ok(count.max(0) as u64)
+    }
+
+    /// Toggle the permanent-save flag of one snapshot owned by `project_id`.
+    /// Returns `false` when no matching snapshot exists.
+    pub fn set_snapshot_pinned(
+        &self,
+        project_id: &str,
+        snapshot_id: i64,
+        pinned: bool,
+    ) -> Result<bool, CoreError> {
+        let changed = self.conn.execute(
+            "UPDATE snapshots SET pinned = ?1 WHERE id = ?2 AND project_id = ?3",
+            params![if pinned { 1 } else { 0 }, snapshot_id, project_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Replace or clear the manual label of one snapshot owned by `project_id`.
+    /// Returns `false` when no matching snapshot exists.
+    pub fn set_snapshot_label(
+        &self,
+        project_id: &str,
+        snapshot_id: i64,
+        label: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        let changed = self.conn.execute(
+            "UPDATE snapshots SET label = ?1 WHERE id = ?2 AND project_id = ?3",
+            params![label, snapshot_id, project_id],
+        )?;
+        Ok(changed > 0)
     }
 
     pub fn delete_snapshot(&mut self, snapshot_id: i64) -> Result<bool, CoreError> {
@@ -452,20 +484,28 @@ impl Db {
     }
 }
 
-fn migrate(conn: &Connection) -> Result<(), CoreError> {
-    // Additive migration for databases created before `is_executable` existed.
-    let mut stmt = conn.prepare("PRAGMA table_info(snapshot_files)")?;
-    let mut has_executable = false;
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, CoreError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
     for col in rows {
-        if col? == "is_executable" {
-            has_executable = true;
+        if col? == column {
+            return Ok(true);
         }
     }
-    drop(stmt);
-    if !has_executable {
+    Ok(false)
+}
+
+fn migrate(conn: &Connection) -> Result<(), CoreError> {
+    // Additive migrations for databases created before newer columns existed.
+    if !table_has_column(conn, "snapshot_files", "is_executable")? {
         conn.execute(
             "ALTER TABLE snapshot_files ADD COLUMN is_executable INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !table_has_column(conn, "snapshots", "pinned")? {
+        conn.execute(
+            "ALTER TABLE snapshots ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
@@ -513,7 +553,52 @@ fn snapshot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Snapshot> {
         summary: row.get(6)?,
         changed_count: row.get::<_, i64>(7)?.max(0) as u64,
         is_safety_backup: row.get::<_, i64>(8)? != 0,
+        pinned: row.get::<_, i64>(9)? != 0,
         files: Vec::new(),
         changes: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrate_adds_new_columns_to_old_schema() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE snapshots (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id       TEXT NOT NULL,
+                run_id           TEXT,
+                created_at       INTEGER NOT NULL,
+                source           TEXT NOT NULL,
+                label            TEXT,
+                summary          TEXT NOT NULL,
+                changed_count    INTEGER NOT NULL,
+                is_safety_backup INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE snapshot_files (
+                snapshot_id   INTEGER NOT NULL,
+                rel_path      TEXT NOT NULL,
+                blob_hash     TEXT NOT NULL,
+                size_bytes    INTEGER NOT NULL,
+                PRIMARY KEY (snapshot_id, rel_path)
+             );
+             INSERT INTO snapshots (project_id, created_at, source, summary, changed_count)
+             VALUES ('p', 1, 'manual', 'lama', 0);",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+        // Running it again must be a no-op.
+        migrate(&conn).unwrap();
+
+        assert!(table_has_column(&conn, "snapshots", "pinned").unwrap());
+        assert!(table_has_column(&conn, "snapshot_files", "is_executable").unwrap());
+        let pinned: i64 = conn
+            .query_row("SELECT pinned FROM snapshots WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pinned, 0);
+    }
 }

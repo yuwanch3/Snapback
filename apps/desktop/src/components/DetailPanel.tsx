@@ -3,7 +3,7 @@ import type { RunInfo, Snapshot, SnapshotDiff } from "../types";
 import { api } from "../api";
 import { errorText, formatClock, KIND_LABEL, KIND_MARKER, relativeTime } from "../format";
 import { KIND_BADGE, KIND_TEXT, FileChangeRow } from "./Changes";
-import { Badge, Button, IconChevronDown, IconSpark, IconUndo, Spinner, cx } from "./ui";
+import { Badge, Button, IconChevronDown, IconSpark, IconStar, IconUndo, Spinner, cx } from "./ui";
 
 interface DetailPanelProps {
   snapshot: Snapshot;
@@ -11,8 +11,93 @@ interface DetailPanelProps {
   runs: RunInfo[];
   busy: boolean;
   nowMs: number;
+  onSaveLabel: (label: string | null) => void;
   onRestoreFiles: (relPaths: string[]) => void;
   onUndoRun: (run: RunInfo, files?: string[]) => void;
+}
+
+function LabelEditor({
+  snapshot,
+  busy,
+  onSaveLabel,
+}: {
+  snapshot: Snapshot;
+  busy: boolean;
+  onSaveLabel: (label: string | null) => void;
+}) {
+  const current = snapshot.label?.trim() ?? "";
+  const [draft, setDraft] = useState(snapshot.label ?? "");
+
+  useEffect(() => {
+    setDraft(snapshot.label ?? "");
+  }, [snapshot.id, snapshot.label]);
+
+  const trimmed = draft.trim();
+  const dirty = trimmed !== current;
+
+  return (
+    <section
+      className="mb-4 rounded-xl border border-ink-800 bg-ink-900/50 px-3 py-2.5"
+      aria-label="Label dan simpanan permanen"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-[13px] font-semibold uppercase tracking-wide text-ink-300">
+          Label titik ini
+        </h3>
+        <span className="inline-flex items-center gap-1.5 text-[11px] text-ink-400">
+          <IconStar
+            filled={snapshot.pinned}
+            className={cx("h-3.5 w-3.5", snapshot.pinned ? "text-amber-300" : "text-ink-500")}
+          />
+          {snapshot.pinned
+            ? "Disimpan permanen"
+            : current
+              ? "Dilindungi lewat label"
+              : "Belum disimpan permanen"}
+        </span>
+      </div>
+      <form
+        className="mt-2 flex flex-wrap items-center gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!dirty || busy) return;
+          onSaveLabel(trimmed.length > 0 ? trimmed : null);
+        }}
+      >
+        <input
+          type="text"
+          value={draft}
+          maxLength={200}
+          disabled={busy}
+          onChange={(event) => setDraft(event.target.value)}
+          placeholder="mis. Arsip sebelum redesign"
+          className="min-w-[10rem] flex-1 rounded-lg border border-ink-700 bg-ink-850 px-2.5 py-1.5 text-xs text-ink-100 outline-none transition placeholder:text-ink-600 focus:border-mint-500/60 disabled:opacity-50"
+          aria-label="Label snapshot"
+        />
+        <Button
+          type="submit"
+          variant="secondary"
+          className="!px-2.5 !py-1 !text-xs"
+          disabled={busy || !dirty}
+        >
+          Simpan label
+        </Button>
+        {current.length > 0 && (
+          <Button
+            variant="ghost"
+            className="!px-2.5 !py-1 !text-xs"
+            disabled={busy}
+            onClick={() => onSaveLabel(null)}
+          >
+            Hapus label
+          </Button>
+        )}
+      </form>
+      <p className="mt-1.5 text-[11px] leading-snug text-ink-400">
+        Snapshot berlabel atau disimpan permanen tidak akan dihapus pembersihan otomatis.
+      </p>
+    </section>
+  );
 }
 
 function RunCard({
@@ -268,6 +353,7 @@ export function DetailPanel({
   runs,
   busy,
   nowMs,
+  onSaveLabel,
   onRestoreFiles,
   onUndoRun,
 }: DetailPanelProps) {
@@ -306,6 +392,8 @@ export function DetailPanel({
 
   return (
     <div>
+      <LabelEditor snapshot={snapshot} busy={busy} onSaveLabel={onSaveLabel} />
+
       <section aria-label="Sesi dan subagent">
         <div className="mb-2 flex items-baseline justify-between gap-2">
           <h3 className="text-[13px] font-semibold uppercase tracking-wide text-ink-300">

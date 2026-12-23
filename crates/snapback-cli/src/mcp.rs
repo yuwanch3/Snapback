@@ -295,12 +295,14 @@ impl McpServer {
                     .map(|l| format!(" [\"{l}\"]"))
                     .unwrap_or_default();
                 let safety = if snapshot.is_safety_backup { " [safety]" } else { "" };
+                let pinned = if snapshot.pinned { " [disimpan]" } else { "" };
                 lines.push(format!(
-                    "#{} | {} | {} |{} {} | {} perubahan | {}",
+                    "#{} | {} | {} |{}{} {} | {} perubahan | {}",
                     snapshot.id,
                     format_time_local(snapshot.created_at),
                     snapshot.source,
                     safety,
+                    pinned,
                     label,
                     snapshot.changed_count,
                     snapshot.summary

@@ -484,6 +484,54 @@ impl Daemon {
                 Ok(DaemonResponse::ok(snapshots))
             }
 
+            DaemonRequest::SetSnapshotPinned {
+                root_path,
+                snapshot_id,
+                pinned,
+            } => {
+                let engine = Arc::clone(&self.engine);
+                let root = root_path.clone();
+                let (snapshot, project_root) = run_blocking(move || {
+                    let mut eng = lock_engine(&engine);
+                    let snapshot = eng.set_snapshot_pinned(&root, snapshot_id, pinned)?;
+                    let project_root = eng
+                        .project_by_id(&snapshot.project_id)?
+                        .map(|p| p.root_path)
+                        .unwrap_or_default();
+                    Ok::<_, CoreError>((snapshot, project_root))
+                })
+                .await?;
+                self.publish(DaemonEvent::SnapshotUpdated {
+                    root_path: project_root,
+                    snapshot: snapshot.clone(),
+                });
+                Ok(DaemonResponse::ok(snapshot))
+            }
+
+            DaemonRequest::SetSnapshotLabel {
+                root_path,
+                snapshot_id,
+                label,
+            } => {
+                let engine = Arc::clone(&self.engine);
+                let root = root_path.clone();
+                let (snapshot, project_root) = run_blocking(move || {
+                    let mut eng = lock_engine(&engine);
+                    let snapshot = eng.set_snapshot_label(&root, snapshot_id, label.as_deref())?;
+                    let project_root = eng
+                        .project_by_id(&snapshot.project_id)?
+                        .map(|p| p.root_path)
+                        .unwrap_or_default();
+                    Ok::<_, CoreError>((snapshot, project_root))
+                })
+                .await?;
+                self.publish(DaemonEvent::SnapshotUpdated {
+                    root_path: project_root,
+                    snapshot: snapshot.clone(),
+                });
+                Ok(DaemonResponse::ok(snapshot))
+            }
+
             DaemonRequest::GetSnapshotDiff {
                 root_path,
                 snapshot_id,

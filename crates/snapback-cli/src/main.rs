@@ -68,6 +68,29 @@ enum Commands {
         #[arg(long)]
         run_id: Option<String>,
     },
+    /// Simpan snapshot permanen agar tidak dihapus pembersihan otomatis
+    Pin {
+        snapshot_id: i64,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Lepas simpanan permanen sebuah snapshot
+    Unpin {
+        snapshot_id: i64,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Atur atau hapus label snapshot yang sudah ada
+    Label {
+        snapshot_id: i64,
+        /// Teks label baru
+        text: Option<String>,
+        /// Hapus label snapshot
+        #[arg(long, conflicts_with = "text")]
+        clear: bool,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
     /// Kembalikan project ke snapshot tertentu (penuh, file terpilih, atau undo 1 run)
     Restore {
         /// ID snapshot tujuan (tidak wajib untuk --run)
@@ -206,6 +229,14 @@ fn run_sync(command: Commands, json: bool) -> Result<i32> {
             reason,
             run_id,
         } => cmd_checkpoint(&path, &source, reason, run_id, json),
+        Commands::Pin { snapshot_id, path } => cmd_set_pinned(&path, snapshot_id, true, json),
+        Commands::Unpin { snapshot_id, path } => cmd_set_pinned(&path, snapshot_id, false, json),
+        Commands::Label {
+            snapshot_id,
+            text,
+            clear,
+            path,
+        } => cmd_set_label(&path, snapshot_id, text, clear, json),
         Commands::Restore {
             snapshot_id,
             path,
@@ -420,6 +451,75 @@ fn cmd_checkpoint(
     Ok(0)
 }
 
+fn cmd_set_pinned(
+    path: &std::path::Path,
+    snapshot_id: i64,
+    pinned: bool,
+    json: bool,
+) -> Result<i32> {
+    let root = resolve_root(path)?;
+    let snapshot: Snapshot = expect_ok(DaemonRequest::SetSnapshotPinned {
+        root_path: root,
+        snapshot_id,
+        pinned,
+    })?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&snapshot)?);
+    } else if snapshot.pinned {
+        println!(
+            "Snapshot #{} disimpan permanen (tidak akan dihapus pembersihan otomatis).",
+            snapshot.id
+        );
+        if let Some(label) = &snapshot.label {
+            println!("  Label  : {label}");
+        }
+    } else {
+        println!("Snapshot #{} tidak lagi disimpan permanen.", snapshot.id);
+        if snapshot.label.is_none() {
+            println!(
+                "  Catatan: snapshot ini tanpa label dan bisa dipangkas GC setelah melewati batas retensi."
+            );
+        }
+    }
+    Ok(0)
+}
+
+fn cmd_set_label(
+    path: &std::path::Path,
+    snapshot_id: i64,
+    text: Option<String>,
+    clear: bool,
+    json: bool,
+) -> Result<i32> {
+    let root = resolve_root(path)?;
+    let label = if clear {
+        None
+    } else {
+        match text {
+            Some(text) if !text.trim().is_empty() => Some(text),
+            _ => bail!("Sertakan teks label atau pakai --clear untuk menghapus label."),
+        }
+    };
+    let snapshot: Snapshot = expect_ok(DaemonRequest::SetSnapshotLabel {
+        root_path: root,
+        snapshot_id,
+        label,
+    })?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&snapshot)?);
+    } else if let Some(label) = &snapshot.label {
+        println!("Label snapshot #{} disimpan: \"{label}\"", snapshot.id);
+    } else {
+        println!("Label snapshot #{} dihapus.", snapshot.id);
+    }
+    if !json && !snapshot.pinned && snapshot.label.is_none() {
+        println!(
+            "  Catatan: snapshot ini tidak disimpan permanen dan bisa dipangkas GC setelah melewati batas retensi."
+        );
+    }
+    Ok(0)
+}
+
 fn cmd_list(path: &std::path::Path, limit: usize, json: bool) -> Result<i32> {
     let root = resolve_root(path)?;
     let snapshots: Vec<Snapshot> =
@@ -448,11 +548,21 @@ fn cmd_list(path: &std::path::Path, limit: usize, json: bool) -> Result<i32> {
     }
     for snapshot in &snapshots {
         let (added, modified, deleted) = kind_counts(snapshot);
-        let tags = match (snapshot.is_safety_backup, snapshot.label.as_deref()) {
-            (true, _) => " [safety]".to_string(),
-            (false, Some(label)) if !label.is_empty() => format!(" [\"{label}\"]"),
-            _ => String::new(),
-        };
+        let mut tags = String::new();
+        if snapshot.is_safety_backup {
+            tags.push_str(" [safety]");
+        }
+        if snapshot.pinned {
+            tags.push_str(" [disimpan]");
+        }
+        if let Some(label) = snapshot
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+        {
+            tags.push_str(&format!(" [\"{label}\"]"));
+        }
         println!(
             "#{}  {}  ({}){}{}",
             snapshot.id,

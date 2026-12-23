@@ -461,6 +461,58 @@ impl Engine {
         self.list_snapshots(Path::new(&project.root_path), limit)
     }
 
+    /// Reload one snapshot with its computed per-file changes.
+    fn snapshot_with_changes(
+        &self,
+        project_id: &str,
+        snapshot_id: i64,
+    ) -> Result<Snapshot, CoreError> {
+        let mut snapshot = self
+            .db
+            .get_snapshot(project_id, snapshot_id)?
+            .ok_or(CoreError::SnapshotNotFound(snapshot_id))?;
+        let previous = self
+            .db
+            .previous_snapshot(project_id, snapshot.created_at, snapshot.id)?;
+        let previous_files = previous
+            .as_ref()
+            .map(|s| s.files.as_slice())
+            .unwrap_or(&[]);
+        snapshot.changes = diff_manifests(previous_files, &snapshot.files);
+        Ok(snapshot)
+    }
+
+    /// Permanently save or un-save a snapshot (favorite/pin). Pinned snapshots
+    /// are never pruned by GC, regardless of age, budget or label.
+    pub fn set_snapshot_pinned(
+        &mut self,
+        root: &Path,
+        snapshot_id: i64,
+        pinned: bool,
+    ) -> Result<Snapshot, CoreError> {
+        let project = self.resolve_project(root)?;
+        if !self.db.set_snapshot_pinned(&project.id, snapshot_id, pinned)? {
+            return Err(CoreError::SnapshotNotFound(snapshot_id));
+        }
+        self.snapshot_with_changes(&project.id, snapshot_id)
+    }
+
+    /// Set, replace or clear the manual label of an existing snapshot.
+    /// Empty/whitespace labels are stored as `None`.
+    pub fn set_snapshot_label(
+        &mut self,
+        root: &Path,
+        snapshot_id: i64,
+        label: Option<&str>,
+    ) -> Result<Snapshot, CoreError> {
+        let project = self.resolve_project(root)?;
+        let clean = label.map(str::trim).filter(|text| !text.is_empty());
+        if !self.db.set_snapshot_label(&project.id, snapshot_id, clean)? {
+            return Err(CoreError::SnapshotNotFound(snapshot_id));
+        }
+        self.snapshot_with_changes(&project.id, snapshot_id)
+    }
+
     /// Human-readable line diff of every file changed by `snapshot_id`
     /// relative to its predecessor.
     pub fn get_snapshot_diff(

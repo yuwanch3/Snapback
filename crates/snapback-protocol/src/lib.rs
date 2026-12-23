@@ -91,6 +91,19 @@ pub enum DaemonRequest {
         #[serde(default = "default_limit")]
         limit: usize,
     },
+    /// Mark/unmark a snapshot as permanently saved (protected from GC).
+    SetSnapshotPinned {
+        root_path: PathBuf,
+        snapshot_id: i64,
+        pinned: bool,
+    },
+    /// Set or clear the manual label of an existing snapshot.
+    SetSnapshotLabel {
+        root_path: PathBuf,
+        snapshot_id: i64,
+        #[serde(default)]
+        label: Option<String>,
+    },
     GetSnapshotDiff {
         root_path: PathBuf,
         snapshot_id: i64,
@@ -226,6 +239,9 @@ pub struct Snapshot {
     pub summary: String,
     pub changed_count: u64,
     pub is_safety_backup: bool,
+    /// Permanently saved by the user ("Disimpan"); never pruned by GC.
+    #[serde(default)]
+    pub pinned: bool,
     #[serde(default)]
     pub files: Vec<SnapshotFileEntry>,
     #[serde(default)]
@@ -289,6 +305,10 @@ pub enum DaemonEvent {
         root_path: String,
         snapshot: Snapshot,
     },
+    SnapshotUpdated {
+        root_path: String,
+        snapshot: Snapshot,
+    },
     RunStarted {
         root_path: String,
         run: RunInfo,
@@ -314,6 +334,7 @@ impl DaemonEvent {
     pub fn root_path(&self) -> Option<&str> {
         match self {
             DaemonEvent::SnapshotCreated { root_path, .. }
+            | DaemonEvent::SnapshotUpdated { root_path, .. }
             | DaemonEvent::RunStarted { root_path, .. }
             | DaemonEvent::RunEnded { root_path, .. }
             | DaemonEvent::RestoreCompleted { root_path, .. }

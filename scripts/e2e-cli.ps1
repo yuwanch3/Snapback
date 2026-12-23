@@ -5,9 +5,10 @@
 
 .DESCRIPTION
   Runs a full scenario: watch, manual + automatic (watcher) snapshots, list,
-  diff, full/selective restore, trash, active-edit warning (exit 3), undo run
-  + conflict (exit 2) + force, subagent hooks with partial undo, GC, status,
-  and the 1-click MCP config helper in a sandboxed config root.
+  diff, pin/unpin/label, full/selective restore, trash, active-edit warning
+  (exit 3), undo run + conflict (exit 2) + force, subagent hooks with partial
+  undo, GC, status, and the 1-click MCP config helper in a sandboxed config
+  root.
 
   Usage (from the repo root, after `cargo build --workspace`):
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e-cli.ps1
@@ -188,6 +189,22 @@ try {
     Check ($res.Code -eq 0) "diff snapshot #$s2Id berhasil"
     Check ($res.Out -match '\+\+\+ b/src/app\.txt' -and $res.Out -match '\+versi dua') "diff memuat baris + untuk src/app.txt"
     Check ($res.Out -match '\+file baru') "diff memuat file baru"
+
+    Section '4b. Simpan permanen + label snapshot'
+    $res = Invoke-Snap @('pin', "$s2Id", '--json')
+    Check ($res.Code -eq 0 -and ($res.Out | ConvertFrom-Json).pinned -eq $true) "pin mengembalikan snapshot dengan pinned=true"
+    $res = Invoke-Snap @('list')
+    Check ($res.Out -match "#$s2Id\b[^\r\n]*\[disimpan\]") "list (teks) menandai snapshot #$s2Id dengan [disimpan]"
+    $res = Invoke-Snap @('label', "$s1Id", 'Arsip sebelum redesign', '--json')
+    Check ($res.Code -eq 0 -and ($res.Out | ConvertFrom-Json).label -eq 'Arsip sebelum redesign') "label mengisi label snapshot lama"
+    $res = Invoke-Snap @('list')
+    Check ($res.Out -match 'Arsip sebelum redesign') "list (teks) menampilkan label snapshot #$s1Id"
+    $res = Invoke-Snap @('label', "$s1Id", '--clear', '--json')
+    Check ($res.Code -eq 0 -and $null -eq ($res.Out | ConvertFrom-Json).label) "label --clear menghapus label"
+    $res = Invoke-Snap @('unpin', "$s2Id", '--json')
+    Check ($res.Code -eq 0 -and ($res.Out | ConvertFrom-Json).pinned -eq $false) "unpin melepas simpanan permanen"
+    $res = Invoke-Snap @('list')
+    Check ($res.Out -notmatch '\[disimpan\]') "list (teks) tidak lagi menandai [disimpan]"
 
     Section '5. Restore penuh ke snapshot awal (safety backup + trash)'
     $res = Invoke-Snap @('restore', "$s1Id", '--ignore-active')

@@ -33,7 +33,7 @@ pub(crate) fn run_gc(engine: &mut Engine) -> Result<GcStats, CoreError> {
                 .map(|l| !l.trim().is_empty())
                 .unwrap_or(false)
                 && !snapshot.is_safety_backup;
-            if index == 0 || has_manual_label {
+            if index == 0 || has_manual_label || snapshot.pinned {
                 protected.insert(snapshot.id);
             }
         }

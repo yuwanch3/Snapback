@@ -27,6 +27,7 @@ export interface Snapshot {
   summary: string;
   changed_count: number;
   is_safety_backup: boolean;
+  pinned: boolean;
   files: SnapshotFileEntry[];
   changes: FileChange[];
 }
@@ -94,6 +95,7 @@ export interface Bootstrap {
 export interface DaemonEvent {
   event:
     | "snapshot_created"
+    | "snapshot_updated"
     | "run_started"
     | "run_ended"
     | "restore_completed"

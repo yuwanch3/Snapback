@@ -1,6 +1,6 @@
 import React from "react";
 import type { Snapshot } from "../types";
-import { formatClock, formatDayLabel, relativeTime, sourceLabel } from "../format";
+import { formatClock, formatDayLabel, isSnapshotSaved, relativeTime, sourceLabel } from "../format";
 import { IconChevronLeft, IconChevronRight, cx } from "./ui";
 
 interface TimelineProps {
@@ -12,6 +12,7 @@ interface TimelineProps {
 }
 
 function markerTone(snapshot: Snapshot): string {
+  if (snapshot.pinned) return "bg-amber-300";
   if (snapshot.is_safety_backup) return "bg-amber-400";
   if (snapshot.source.startsWith("mcp:") || snapshot.source.startsWith("cli:")) return "bg-sky-400";
   if (snapshot.source === "watcher") return "bg-ink-400";
@@ -31,7 +32,10 @@ export function Timeline({ snapshots, selectedId, onSelect, nowMs }: TimelinePro
   const newest = snapshots[max];
   const special = snapshots
     .map((snapshot, i) => ({ snapshot, ratio: max === 0 ? 0 : i / max }))
-    .filter(({ snapshot }) => snapshot.is_safety_backup || snapshot.source !== "watcher");
+    .filter(
+      ({ snapshot }) =>
+        snapshot.is_safety_backup || snapshot.pinned || snapshot.source !== "watcher",
+    );
 
   return (
     <section
@@ -50,6 +54,7 @@ export function Timeline({ snapshots, selectedId, onSelect, nowMs }: TimelinePro
           </div>
           <div className="mt-1 text-[11px] uppercase tracking-wider text-ink-400">
             Titik {index + 1} dari {snapshots.length} · {sourceLabel(current.source)}
+            {isSnapshotSaved(current) ? " · Disimpan" : ""}
           </div>
         </div>
         <div className="flex flex-none items-center gap-1">
@@ -106,10 +111,17 @@ export function Timeline({ snapshots, selectedId, onSelect, nowMs }: TimelinePro
                 key={snapshot.id}
                 type="button"
                 tabIndex={-1}
-                title={`${formatClock(snapshot.created_at)} · ${snapshot.is_safety_backup ? "Cadangan aman" : sourceLabel(snapshot.source)}`}
+                title={`${formatClock(snapshot.created_at)} · ${
+                  snapshot.is_safety_backup
+                    ? "Cadangan aman"
+                    : snapshot.pinned
+                      ? "Disimpan permanen"
+                      : sourceLabel(snapshot.source)
+                }`}
                 className={cx(
                   "absolute top-0 h-1.5 w-1.5 -translate-x-1/2 rounded-full opacity-70 transition hover:scale-150 hover:opacity-100",
                   markerTone(snapshot),
+                  snapshot.pinned && "ring-1 ring-amber-200/70",
                   snapshot.id === current.id && "scale-150 opacity-100 ring-2 ring-mint-500/30",
                 )}
                 style={{ left: `${ratio * 100}%` }}
@@ -127,6 +139,7 @@ export function Timeline({ snapshots, selectedId, onSelect, nowMs }: TimelinePro
         <span className="inline-flex items-center gap-1.5">
           <span className="inline-block h-1.5 w-1.5 rounded-full bg-mint-400" /> manual/agent
           <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-amber-400" /> cadangan aman
+          <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-amber-300 ring-1 ring-amber-200/70" /> disimpan
         </span>
         <span>
           Terbaru · {formatClock(newest.created_at)}

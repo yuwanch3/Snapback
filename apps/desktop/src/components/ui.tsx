@@ -106,6 +106,21 @@ export const IconShield = (p: IconProps) => (
   </Svg>
 );
 
+export const IconStar = ({ filled, className }: IconProps & { filled?: boolean }) => (
+  <svg
+    viewBox="0 0 24 24"
+    className={cx("h-4 w-4", className)}
+    fill={filled ? "currentColor" : "none"}
+    stroke="currentColor"
+    strokeWidth={1.8}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="m12 3 2.6 5.6 6.1.8-4.6 4.1 1.3 6-5.4-3.1-5.4 3.1 1.3-6L3.3 9.4l6.1-.8z" />
+  </svg>
+);
+
 export const IconUndo = (p: IconProps) => (
   <Svg {...p}>
     <path d="M9 14 4 9l5-5" />

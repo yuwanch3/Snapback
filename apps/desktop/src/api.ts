@@ -35,6 +35,10 @@ export const api = {
   listRuns: (rootPath: string, limit = 40) => invoke<RunInfo[]>("list_runs", { rootPath, limit }),
   snapshotDiff: (rootPath: string, snapshotId: number) =>
     invoke<SnapshotDiff>("snapshot_diff", { rootPath, snapshotId }),
+  setSnapshotPinned: (rootPath: string, snapshotId: number, pinned: boolean) =>
+    invoke<Snapshot>("set_snapshot_pinned", { rootPath, snapshotId, pinned }),
+  setSnapshotLabel: (rootPath: string, snapshotId: number, label: string | null) =>
+    invoke<Snapshot>("set_snapshot_label", { rootPath, snapshotId, label }),
   createCheckpoint: (rootPath: string, label?: string) =>
     invoke<Snapshot>("create_checkpoint", { rootPath, label: label ?? null }),
   restore: (args: RestoreArgs) =>

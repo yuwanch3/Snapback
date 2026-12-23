@@ -42,13 +42,14 @@ Saat runtime, bridge mencari binary `snapback` dengan urutan: `SNAPBACK_BIN` →
 ## Fitur UI
 
 - Popover tray + mode jendela; pemilih project dan indikator status (`Watching` / `Agent active`).
-- Timeline slider horizontal + daftar kartu ringkasan (`jam — relatif`, ringkasan bahasa awam, badge `+ Baru` / `~ Diubah` / `- Dihapus`, tombol **"Balikin ke Titik Ini"**).
+- Timeline slider horizontal (penanda snapshot yang disimpan permanen) + filter **Semua / Disimpan** + daftar kartu ringkasan (`jam — relatif`, ringkasan bahasa awam, badge `+ Baru` / `~ Diubah` / `- Dihapus`, tombol bintang **"Simpan permanen"**, badge **"Disimpan"**, label, tombol **"Balikin ke Titik Ini"**).
+- Editor label pada panel detail untuk memberi, mengubah, atau menghapus label snapshot lama.
 - Tampilan diperluas per sesi: daftar subagent/run dengan **"Batalkan bagian ini saja"** dan checkbox file individual.
 - Modal konflik (exit 2) dengan pilihan timpa paksa atau batalkan file terpilih; modal peringatan agent aktif (exit 3).
 - Tombol **"Copy pesan untuk AI"** setelah restore.
 - Helper koneksi MCP 1-klik: rencana (`mcp_plan`) lalu pasang (`mcp_install`) dengan backup otomatis.
 - Toggle *"Jalankan saat komputer menyala"* (`tauri-plugin-autostart`), buka data dir, sembunyikan ke tray.
-- Event real-time dari daemon lewat channel Tauri `snapback://event` (`snapshot_created`, `run_started`, `run_ended`, `restore_completed`, `watcher_error`, `projects_changed`).
+- Event real-time dari daemon lewat channel Tauri `snapback://event` (`snapshot_created`, `snapshot_updated`, `run_started`, `run_ended`, `restore_completed`, `watcher_error`, `projects_changed`).
 
 ## Build bundel
 

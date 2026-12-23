@@ -596,6 +596,73 @@ fn gc_prunes_old_snapshots_but_keeps_latest_and_labeled() {
 }
 
 #[test]
+fn pinned_snapshot_survives_gc_without_label_and_can_be_unpinned() {
+    let (_tmp, _data, project, mut engine) = setup_with(|cfg| {
+        cfg.retention_days = 0;
+        cfg.max_project_bytes = 1;
+    });
+    write(&project, "note.txt", "versi-1");
+    let s1 = engine.create_checkpoint(&project, "manual", None, None).unwrap();
+    write(&project, "note.txt", "versi-2");
+    let s2 = engine.create_checkpoint(&project, "manual", None, None).unwrap();
+    write(&project, "note.txt", "versi-3");
+    let s3 = engine.create_checkpoint(&project, "manual", None, None).unwrap();
+
+    let pinned = engine.set_snapshot_pinned(&project, s1.id, true).unwrap();
+    assert!(pinned.pinned);
+    assert!(pinned.label.is_none());
+    assert_eq!(pinned.changes.len(), 1);
+
+    let stats = engine.gc().unwrap();
+    assert_eq!(stats.snapshots_deleted, 1);
+    let ids: Vec<i64> = engine
+        .list_snapshots(&project, 20)
+        .unwrap()
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    assert!(ids.contains(&s1.id), "snapshot yang disimpan permanen harus dilindungi GC");
+    assert!(!ids.contains(&s2.id), "snapshot lama tanpa label dan tidak disimpan harus dipangkas");
+    assert!(ids.contains(&s3.id), "snapshot terbaru harus dipertahankan");
+
+    let unpinned = engine.set_snapshot_pinned(&project, s1.id, false).unwrap();
+    assert!(!unpinned.pinned);
+    let stats = engine.gc().unwrap();
+    assert_eq!(stats.snapshots_deleted, 1);
+    let remaining: Vec<i64> = engine
+        .list_snapshots(&project, 20)
+        .unwrap()
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    assert!(!remaining.contains(&s1.id), "setelah dilepas, snapshot lama boleh dipangkas");
+}
+
+#[test]
+fn label_can_be_set_and_cleared_on_existing_snapshots() {
+    let (_tmp, _data, project, mut engine) = setup();
+    write(&project, "a.txt", "v1");
+    let s1 = engine.create_checkpoint(&project, "manual", None, None).unwrap();
+    assert!(s1.label.is_none());
+
+    let labeled = engine
+        .set_snapshot_label(&project, s1.id, Some("  Arsip sebelum redesign  "))
+        .unwrap();
+    assert_eq!(labeled.label.as_deref(), Some("Arsip sebelum redesign"));
+    let listed = engine.list_snapshots(&project, 10).unwrap();
+    assert_eq!(listed[0].label.as_deref(), Some("Arsip sebelum redesign"));
+
+    // Whitespace-only labels clear the label.
+    let cleared = engine.set_snapshot_label(&project, s1.id, Some("   ")).unwrap();
+    assert!(cleared.label.is_none());
+
+    let missing = engine.set_snapshot_label(&project, 9999, Some("x")).unwrap_err();
+    assert!(matches!(missing, CoreError::SnapshotNotFound(9999)));
+    let missing_pin = engine.set_snapshot_pinned(&project, 9999, true).unwrap_err();
+    assert!(matches!(missing_pin, CoreError::SnapshotNotFound(9999)));
+}
+
+#[test]
 fn gc_removes_orphan_blobs_left_without_snapshots() {
     let (_tmp, data, project, mut engine) = setup_with(|cfg| {
         cfg.retention_days = 0;
