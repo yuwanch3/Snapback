@@ -1,19 +1,22 @@
-import type { FileChangeKind } from "./types";
+import type { T } from "./i18n";
+import type { FileChange, FileChangeKind, RestoreResult, Snapshot } from "./types";
 
-const MONTHS_ID = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "Mei",
-  "Jun",
-  "Jul",
-  "Agu",
-  "Sep",
-  "Okt",
-  "Nov",
-  "Des",
-];
+export interface ChangeCounts {
+  added: number;
+  modified: number;
+  deleted: number;
+  total: number;
+}
+
+export function countChanges(changes: FileChange[]): ChangeCounts {
+  const counts: ChangeCounts = { added: 0, modified: 0, deleted: 0, total: changes.length };
+  for (const change of changes) {
+    if (change.kind === "added") counts.added += 1;
+    else if (change.kind === "modified") counts.modified += 1;
+    else counts.deleted += 1;
+  }
+  return counts;
+}
 
 /** "14:22" in local time. */
 export function formatClock(tsMs: number): string {
@@ -22,42 +25,36 @@ export function formatClock(tsMs: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-/** "21 Des 2026, 14:22" in local time. */
-export function formatFullTime(tsMs: number): string {
-  const d = new Date(tsMs);
-  if (Number.isNaN(d.getTime())) return "-";
-  return `${d.getDate()} ${MONTHS_ID[d.getMonth()]} ${d.getFullYear()}, ${formatClock(tsMs)}`;
-}
-
-/** Human relative time in Indonesian, e.g. "8 menit lalu". */
-export function relativeTime(tsMs: number, nowMs: number = Date.now()): string {
+/** Human relative time, e.g. "8 menit lalu" / "8 minutes ago". */
+export function relativeTime(tsMs: number, nowMs: number, t: T): string {
   const diff = Math.max(0, nowMs - tsMs);
   const seconds = Math.floor(diff / 1000);
-  if (seconds < 10) return "baru saja";
-  if (seconds < 60) return `${seconds} detik lalu`;
+  if (seconds < 10) return t.justNow;
+  if (seconds < 60) return t.secondsAgo(seconds);
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} menit lalu`;
+  if (minutes < 60) return t.minutesAgo(minutes);
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} jam lalu`;
+  if (hours < 24) return t.hoursAgo(hours);
   const days = Math.floor(hours / 24);
-  if (days === 1) return "kemarin";
-  if (days < 30) return `${days} hari lalu`;
+  if (days === 1) return t.yesterday;
+  if (days < 30) return t.daysAgo(days);
   const months = Math.floor(days / 30);
-  if (months < 12) return `${months} bulan lalu`;
-  return `${Math.floor(days / 365)} tahun lalu`;
+  if (months < 12) return t.monthsAgo(months);
+  return t.yearsAgo(Math.floor(days / 365));
 }
 
-/** "Hari ini", "Kemarin", or "21 Des". */
-export function formatDayLabel(tsMs: number, nowMs: number = Date.now()): string {
+/** "Hari ini", "Kemarin", or "21 Des" / "21 Dec". */
+export function formatDayLabel(tsMs: number, nowMs: number, t: T): string {
   const d = new Date(tsMs);
   const n = new Date(nowMs);
   if (Number.isNaN(d.getTime())) return "-";
   const dayStart = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const diffDays = Math.round((dayStart(n) - dayStart(d)) / 86_400_000);
-  if (diffDays === 0) return "Hari ini";
-  if (diffDays === 1) return "Kemarin";
+  if (diffDays === 0) return t.today;
+  if (diffDays === 1) return t.yesterday;
   const sameYear = d.getFullYear() === n.getFullYear();
-  return `${d.getDate()} ${MONTHS_ID[d.getMonth()]}${sameYear ? "" : ` ${d.getFullYear()}`}`;
+  const month = t.months[d.getMonth()] ?? "";
+  return `${d.getDate()} ${month}${sameYear ? "" : ` ${d.getFullYear()}`}`;
 }
 
 /** Turn an unknown thrown value (Tauri rejects with strings) into text. */
@@ -93,22 +90,28 @@ export const KIND_MARKER: Record<FileChangeKind, string> = {
   deleted: "−",
 };
 
-export const KIND_LABEL: Record<FileChangeKind, string> = {
-  added: "Baru",
-  modified: "Diubah",
-  deleted: "Dihapus",
-};
+export function kindLabel(kind: FileChangeKind, t: T): string {
+  if (kind === "added") return t.kindAdded;
+  if (kind === "modified") return t.kindModified;
+  return t.kindDeleted;
+}
 
-export function sourceLabel(source: string): string {
-  if (source === "watcher") return "Otomatis";
-  if (source === "manual") return "Manual";
-  if (source === "safety") return "Cadangan aman";
-  if (source === "restore") return "Setelah restore";
-  if (source === "run-start") return "Awal sesi";
-  if (source === "run-end") return "Akhir sesi";
-  if (source === "cli:wrap") return "Pembungkus CLI";
-  if (source.startsWith("mcp:")) return `MCP · ${source.slice(4)}`;
-  if (source.startsWith("cli:")) return `CLI · ${source.slice(4)}`;
+export function kindTextClass(kind: FileChangeKind): string {
+  if (kind === "added") return "text-add";
+  if (kind === "modified") return "text-mod";
+  return "text-del";
+}
+
+export function sourceLabel(source: string, t: T): string {
+  if (source === "watcher") return t.sourceAuto;
+  if (source === "manual") return t.sourceManual;
+  if (source === "safety") return t.sourceSafety;
+  if (source === "restore") return t.sourceRestore;
+  if (source === "run-start") return t.sourceRunStart;
+  if (source === "run-end") return t.sourceRunEnd;
+  if (source === "cli:wrap") return t.sourceCli;
+  if (source.startsWith("mcp:")) return t.sourceMcp;
+  if (source.startsWith("cli:")) return t.sourceCli;
   return source;
 }
 
@@ -123,7 +126,52 @@ export function isSnapshotSaved(snapshot: {
   return Boolean(label) && !snapshot.is_safety_backup;
 }
 
-export function shortHash(hash: string | null | undefined): string {
-  if (!hash) return "(tidak ada)";
-  return hash.length > 12 ? `${hash.slice(0, 12)}…` : hash;
+/** Snapshot title composed from change counts so it follows the UI language. */
+export function titleFromChanges(changes: FileChange[], t: T): string {
+  const counts = countChanges(changes);
+  if (counts.total === 0) return t.titleNoChanges;
+  const parts: string[] = [];
+  if (counts.added > 0) parts.push(t.titleAdded(counts.added));
+  if (counts.modified > 0) parts.push(t.titleModified(counts.modified));
+  if (counts.deleted > 0) parts.push(t.titleDeleted(counts.deleted));
+  return parts.join(", ");
+}
+
+/** A user label wins; otherwise describe the snapshot from its changes. */
+export function snapshotTitle(snapshot: Pick<Snapshot, "label" | "changes">, t: T): string {
+  const label = snapshot.label?.trim();
+  if (label) return label;
+  return titleFromChanges(snapshot.changes, t);
+}
+
+export function formatActivityAgo(tsMs: number, nowMs: number, t: T): string {
+  if (tsMs > 1_000_000_000_000) return relativeTime(tsMs, nowMs, t);
+  return t.justNow;
+}
+
+/** Localize the few Indonesian notices the backend embeds in diff text. */
+export function localizeDiffLine(line: string, t: T): string {
+  if (line === "(mode executable berubah)") return t.diffModeChanged;
+  if (line === "... (diff dipotong karena terlalu besar)") return t.diffTruncated;
+  return line;
+}
+
+/** Compose the "message for AI" from the structured restore result. */
+export function buildAiMessage(result: RestoreResult, time: string, t: T): string {
+  const lines: string[] = [t.aiIntro(time)];
+  const sections: Array<[string, string[]]> = [
+    [t.aiRestoredHeading, result.restored_files],
+    [t.aiDeletedHeading, result.deleted_files],
+    [t.aiSkippedHeading, result.skipped_files],
+  ];
+  let listed = false;
+  for (const [heading, files] of sections) {
+    if (files.length === 0) continue;
+    listed = true;
+    lines.push(heading);
+    for (const file of files) lines.push(`- ${file}`);
+  }
+  if (!listed) lines.push(t.aiNoChanges);
+  lines.push(t.aiOutro);
+  return lines.join("\n");
 }

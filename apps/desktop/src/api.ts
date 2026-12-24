@@ -30,7 +30,7 @@ export const api = {
   ensureProject: (rootPath: string) => invoke<ProjectInfo>("ensure_project", { rootPath }),
   watchProject: (rootPath: string) => invoke<ProjectInfo>("watch_project", { rootPath }),
   unwatchProject: (rootPath: string) => invoke<ProjectInfo | null>("unwatch_project", { rootPath }),
-  listSnapshots: (rootPath: string, limit = 60) =>
+  listSnapshots: (rootPath: string, limit = 0) =>
     invoke<Snapshot[]>("list_snapshots", { rootPath, limit }),
   listRuns: (rootPath: string, limit = 40) => invoke<RunInfo[]>("list_runs", { rootPath, limit }),
   snapshotDiff: (rootPath: string, snapshotId: number) =>
