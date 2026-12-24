@@ -19,7 +19,7 @@ Semua berjalan 100% lokal dan offline: tanpa cloud, tanpa API key, tanpa LLM. Ri
 - **MCP server** — `snapback mcp` lewat stdio JSON-RPC 2.0, semua log ke `stderr`.
 - **Asisten config MCP** — `snapback mcp-config` mendeteksi config Claude Desktop, Claude Code, OpenCode, Cursor, Windsurf, Codex CLI; merge tanpa menghapus isi yang ada dan selalu membuat backup.
 - **GC & retensi** — hapus snapshot tak berlabel yang lebih tua dari 30 hari atau saat anggaran 2 GB/proyek terlampaui; snapshot berlabel, snapshot yang **disimpan permanen** (bintang), dan snapshot terbaru selalu dipertahankan; blob yatim dan trash lama dibersihkan.
-- **Aplikasi desktop Tauri v2** — tray popover, timeline slider, kartu ringkasan, tombol bintang **"Simpan permanen"**, badge "Disimpan", filter "Disimpan", editor label pada snapshot lama, tampilan subagent + selective undo, modal konflik, tombol "Copy pesan untuk AI", helper MCP, dan toggle autostart.
+- **Aplikasi desktop Tauri v2** — toolbar dengan pemilih proyek, status pemantauan, tombol **"Buat titik aman"**, **"Hubungkan AI"**, dan **"Pengaturan"**; sidebar rel waktu dengan tab **Semua / Disimpan**; panel detail dengan tab **File berubah** dan **Sesi agent** (restore penuh, per file, atau batalkan sesi/subagent); diff berwarna; dialog konflik, peringatan agent aktif, hasil pemulihan + salin pesan AI, ubah nama, dan helper MCP; tema terang/gelap/ikut sistem serta bahasa Indonesia/English.
 
 ## Struktur repositori
 
@@ -160,9 +160,9 @@ snapback (CLI / MCP / Desktop)  ──IPC lokal──▶  snapbackd  ──▶  
   | macOS arm64 | `macos-15` | `aarch64-apple-darwin` | `.dmg` | `snapback-cli-macos-arm64.tar.gz` |
   | macOS x64 | `macos-15-intel` | `x86_64-apple-darwin` | `.dmg` | `snapback-cli-macos-x64.tar.gz` |
 
-  Semua aset diunggah ke tab **Releases** pada tag tersebut. Build macOS tidak di-sign/notarize (Gatekeeper akan menandai aplikasi dari internet; buka lewat *Open Anyway* atau build sendiri).
+  Semua aset diunggah ke tab **Releases** pada tag tersebut. Build macOS tidak di-sign/notarize (Gatekeeper akan menandai aplikasi dari internet; buka lewat *Open Anyway* atau build sendiri). Installer Windows (NSIS) memakai ikon aplikasi Snapback untuk file setup maupun uninstaller-nya (`bundle.windows.nsis.installerIcon` dan `uninstallerIcon` di `apps/desktop/src-tauri/tauri.conf.json`).
 
-Untuk membuat rilis: `git tag v0.2.0 && git push origin v0.2.0`.
+Untuk membuat rilis: `git tag v0.3.0 && git push origin v0.3.0`.
 
 ## Lokasi data & konfigurasi
 
@@ -223,7 +223,14 @@ Variabel lingkungan yang dikenali:
 
 ## Aplikasi desktop (`apps/desktop`)
 
-Tauri v2 + React 18 + TypeScript + Tailwind. Isi UI: pemilih project + indikator status (`Watching` / `Agent active`), timeline slider horizontal (penanda khusus untuk snapshot yang disimpan permanen), filter **Semua / Disimpan**, kartu ringkasan (`14:22 — 8 menit lalu` + badge `+ Baru` `~ Diubah` `- Dihapus`, tombol bintang **"Simpan permanen"**, badge **"Disimpan"**, dan label), editor label untuk snapshot lama di panel detail, tombol **"Balikin ke Titik Ini"**, tampilan diperluas dengan daftar subagent + **"Batalkan bagian ini saja"** + checkbox per file, modal konflik, tombol **"Copy pesan untuk AI"**, helper MCP 1-klik (backup + JSON merge), dan toggle *"Jalankan saat komputer menyala"* (`tauri-plugin-autostart`).
+Tauri v2 + React 18 + TypeScript + Tailwind. Jendela 1280×800 (minimum 900×640), satu halaman tanpa scroll kecuali daftar snapshot, daftar file, diff, dan isi dialog.
+
+- **Toolbar**: pemilih proyek (radio proyek, **Tambah folder**, **Berhenti memantau**), pill status pemantauan (`Memantau` / `Pemantauan berhenti` / `Agent aktif`), tombol **"Buat titik aman"**, **"Hubungkan AI"**, dan **"Pengaturan"**.
+- **Sidebar rel waktu**: tab **Semua / Disimpan**, snapshot dikelompokkan per hari dari yang terbaru; titik terpilih terisi, baris di atasnya diberi tanda `↺ akan dibatalkan`, snapshot berbintang dan berlabel tampil dengan judulnya; navigasi panah Atas/Bawah.
+- **Panel detail**: header (judul, waktu, sumber, tombol **Simpan** bintang, **Beri nama**, dan **Kembali ke titik ini** / **Pulihkan n file**), tab **File berubah** (diff per baris, file biner, perubahan mode, diff terpotong) dan **Sesi agent** (penuh, per file, atau per subagent; konflik dan peringatan agent aktif ditangani lewat dialog).
+- **Dialog**: hasil pemulihan dengan jumlah file + **Salin pesan untuk AI**, konflik (`Tetap timpa`), peringatan agent aktif, ubah nama, pengaturan (tema, bahasa, autostart, buka folder data, bersihkan riwayat), dan **Hubungkan AI** (status config MCP, lihat entri, pasang/perbarui).
+- **Tema & bahasa**: Terang / Gelap / Ikut sistem (default mengikuti OS, tersimpan di `localStorage`) dan Indonesia / English (default mengikuti bahasa sistem). Semua teks UI diterjemahkan; nama file, path, label, dan isi diff tidak diubah.
+- **Installer Windows**: ikon file `Snapback_<versi>_x64-setup.exe` di File Explorer memakai ikon aplikasi (`bundle.windows.nsis.installerIcon` dan `uninstallerIcon` di `src-tauri/tauri.conf.json`), bukan ikon default NSIS.
 
 ```powershell
 cd apps\desktop
@@ -255,11 +262,11 @@ Hasil verifikasi terakhir di mesin pengembangan (Windows, target `x86_64-pc-wind
 | Pemeriksaan | Hasil |
 |---|---|
 | `cargo test --workspace` | 36 lulus, 0 gagal |
-| `scripts\e2e-cli.ps1` | 99/99 lulus |
-| `cargo check` di `apps/desktop/src-tauri` | lulus, tanpa warning |
-| `cargo build` di `apps/desktop/src-tauri` | lulus (debug; 1 warning linker *manifests*) |
-| Smoke test exe desktop (9 dtk, data dir terisolasi) | jendela tetap hidup, `snapbackd` ter-spawn, `snapback.db` dibuat |
-| `npm run build` di `apps/desktop` | lulus (46 modul, `tsc --noEmit` bersih) |
+| `scripts\e2e-cli.ps1` | 99/99 lulus (restore penuh, `--files`, undo sesi/subagent, konflik + `--force`, peringatan agent aktif, GC, MCP) |
+| `npm run build` di `apps/desktop` | lulus (`tsc --noEmit` bersih + `vite build`) |
+| Harness uji UI desktop (mock Tauri + Chrome CDP) | 862 check lulus: 4 kombinasi tema×bahasa, 900×640 / 1280×800 / 1050 / 1920×1080, dialog, restore, MCP, drag-and-drop, event daemon |
+| Pemeriksaan visual screenshot | 40 screenshot ditinjau (tema terang/gelap, ID/EN, semua state kosong, dialog, diff) |
+| Bundel installer lokal (`npx tauri build --debug --bundles nsis --no-sign`, toolchain GNU) | lulus, menghasilkan `Snapback_0.3.0_x64-setup.exe` (58,59 MiB); ikon file setup identik dengan ikon `snapback-desktop.exe` (dicek via `Icon.ExtractAssociatedIcon`) |
 
 ## Batasan yang diketahui
 
@@ -267,7 +274,7 @@ Hasil verifikasi terakhir di mesin pengembangan (Windows, target `x86_64-pc-wind
 - Ringkasan bahasa manusia bersifat heuristik deterministik berbasis pola path — bukan pemahaman semantik kode.
 - `UndoRun` mengandalkan `snap_before`/`snap_after` yang direkam Snapback; perubahan yang terjadi di luar jendela run tidak bisa diatribusikan ke subagent.
 - Helper `mcp-config` menulis ke lokasi config standar per client; untuk client di luar daftar, salin contoh di `docs/mcp-configs.md`.
-- Aplikasi desktop Tauri memerlukan toolchain WebView2 (Windows) / WebKitGTK (Linux) untuk dibangun; lihat bagian *Aplikasi desktop*. Sudah diverifikasi di mesin ini: `cargo check` bersih, `cargo build` shell desktop berhasil (debug, GNU ld mengeluarkan peringatan *multiple non-default manifests* yang tidak menggagalkan build), frontend `npm run build` lulus, dan smoke test menjalankan exe selama 9 dtk — jendela hidup dan daemon ter-spawn otomatis. Yang belum diuji: pembuatan installer (`tauri build`) dan klik-klik interaktif di UI. Library Tauri memakai `crate-type = ["staticlib", "rlib"]` (tanpa `cdylib`) agar bisa ditautkan dengan GNU ld di Windows.
+- Aplikasi desktop Tauri memerlukan toolchain WebView2 (Windows) / WebKitGTK (Linux) untuk dibangun; lihat bagian *Aplikasi desktop*. Sudah diverifikasi di mesin ini: `cargo test --workspace` 36/36 lulus, `npm run build` lulus, harness UI 862 check lulus, 40 screenshot ditinjau, dan bundel installer NSIS lokal (`npx tauri build --debug --bundles nsis --no-sign` dengan toolchain GNU) menghasilkan `Snapback_0.3.0_x64-setup.exe` yang ikon file-nya sama dengan ikon aplikasi (linker GNU mengeluarkan peringatan *multiple non-default manifests* yang tidak menggagalkan build). Installer rilis tidak di-sign, jadi Windows SmartScreen dapat menampilkan peringatan saat pertama dibuka. Library Tauri memakai `crate-type = ["staticlib", "rlib"]` (tanpa `cdylib`) agar bisa ditautkan dengan GNU ld di Windows.
 - `session-snapback.json` di root hanyalah arsip export session OpenCode dan tidak dibaca oleh Snapback.
 
 ## Lisensi
