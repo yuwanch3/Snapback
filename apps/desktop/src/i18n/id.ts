@@ -51,6 +51,12 @@ export const id = {
   noProjectSub: "Pilih folder untuk mulai",
   addFolder: "Tambah folder",
   stopWatching: "Berhenti memantau",
+  refreshWatch: "Segarkan pemantauan",
+  refreshWatchTitle: "Pasang ulang pemantau file, rekam perubahan yang terlewat, dan segarkan status branch",
+  watchHidden: "Pantau folder tersembunyi",
+  watchHiddenTitle:
+    "Opsional: ikut rekam perubahan di folder tersembunyi seperti .git, .github, .vscode (default mati). Isi .git tidak pernah ditimpa saat restore.",
+  watchHiddenOnMark: "Folder tersembunyi ikut dipantau",
   activeProjectMark: "Proyek aktif",
 
   // Sidebar
@@ -158,8 +164,12 @@ export const id = {
   darkT: "Gelap",
   system: "Ikut sistem",
   language: "Bahasa",
-  autostart: "Jalankan saat komputer menyala",
-  autostartSub: "Aktif di system tray setelah login.",
+  autostart: "Mulai otomatis saat masuk",
+  autostartSub:
+    "Aktif bawaan setelah instalasi. Snapback berjalan tersembunyi di tray dan langsung memantau proyek.",
+  hiddenWatch: "Folder tersembunyi",
+  hiddenWatchSub:
+    "Ikut pantau file/folder berawalan titik seperti .git, .github, .vscode. Default mati; isi .git tidak pernah ditimpa saat restore.",
   dataDir: "Folder data",
   open: "Buka",
   cleanup: "Riwayat lama",
@@ -212,6 +222,14 @@ export const id = {
   toastUnwatchFailed: "Gagal berhenti memantau",
   toastResumed: (name: string) => `Kembali memantau ${name}.`,
   toastResumeFailed: "Gagal melanjutkan pemantauan",
+  toastWatchRefreshed: (name: string) =>
+    `Pemantauan ${name} disegarkan. Perubahan yang terlewat sudah diperiksa.`,
+  toastRefreshWatchFailed: "Gagal menyegarkan pemantauan",
+  toastHiddenWatchOn: (name: string) =>
+    `Folder tersembunyi di ${name} ikut dipantau (.git, .github, .vscode, ...). Isi .git tidak ditimpa saat restore.`,
+  toastHiddenWatchOff: (name: string) =>
+    `Pemantauan folder tersembunyi di ${name} dimatikan.`,
+  toastHiddenWatchFailed: "Gagal mengubah pemantauan folder tersembunyi",
   toastCheckpoint: (time: string, title: string) => `Titik aman tersimpan (${time}): ${title}`,
   toastCheckpointFailed: "Gagal membuat titik aman",
   toastPinned: (id: number) => `Titik #${id} disimpan permanen.`,
@@ -225,14 +243,162 @@ export const id = {
   toastHistoryLoadFailed: "Gagal memuat riwayat",
   toastWatcherError: "Pemantau file melaporkan kesalahan",
   unknownError: "terjadi kesalahan",
-  toastAutostartOn: "Snapback akan berjalan otomatis saat komputer menyala.",
-  toastAutostartOff: "Menjalankan saat komputer menyala dimatikan.",
+  toastAutostartOn: "Snapback akan berjalan tersembunyi di tray saat kamu masuk.",
+  toastAutostartOff: "Mulai otomatis saat masuk dimatikan.",
   toastAutostartFailed: "Gagal mengubah pengaturan autostart",
   toastGcDone: (snapshots: number, blobs: number) => `Pembersihan selesai: ${snapshots} titik dan ${blobs} blob dihapus.`,
   toastOpenDataDirFailed: "Gagal membuka folder data",
   pickerDesktopOnly: "Pemilih folder hanya tersedia di aplikasi desktop Snapback.",
   pickDialogTitle: "Pilih folder proyek untuk dipantau",
   pickFolderFailed: "Tidak bisa membuka dialog folder",
+
+  // Branch Git
+  branch: "Branch",
+  branchTitle: "Branch Git",
+  branchButtonTitle: "Lihat dan kelola branch Git proyek",
+  branchCurrent: "Branch aktif",
+  branchDetached: "HEAD terlepas",
+  branchDetachedShort: (short: string) => `HEAD ${short}`,
+  branchNotRepo: "Folder proyek ini bukan repositori Git. Fitur branch tidak tersedia.",
+  branchSubfolder: (root: string) =>
+    `Folder proyek ini berada di dalam repositori Git (${root}). Branch hanya bisa dilihat; buat, pindah, atau hapus branch dari root repositori.`,
+  branchReadOnly: "Hanya lihat",
+  branchList: "Daftar branch",
+  branchCurrentMark: "Aktif",
+  branchEmpty: "Belum ada branch.",
+  branchDirtyHint: "Ada perubahan yang belum di-commit. Git bisa menolak perpindahan branch.",
+  branchCreateLabel: "Buat branch baru",
+  branchCreatePlaceholder: "mis. fitur/login",
+  branchCreateSwitch: "Langsung pindah ke branch baru",
+  branchCreate: "Buat branch",
+  branchCreating: "Membuat…",
+  branchSwitch: "Pindah",
+  branchSwitching: "Memindah…",
+  branchDelete: "Hapus",
+  branchDeleting: "Menghapus…",
+  branchDeleteConfirmTitle: (name: string) => `Hapus branch '${name}'?`,
+  branchDeleteConfirmBody:
+    "Branch hanya dihapus dengan git branch -d (tanpa paksa). Branch yang belum di-merge atau sedang aktif akan ditolak Git.",
+  branchDeleteConfirm: "Hapus branch",
+  branchLoadFailed: "Gagal memuat branch Git",
+  branchEventsTab: "Aktivitas branch",
+  branchEventsHint: "Termasuk pindah branch yang dilakukan agent di luar Snapback.",
+  branchEventsEmpty: "Belum ada aktivitas branch.",
+  branchEventCreated: "Branch dibuat",
+  branchEventSwitched: "Pindah branch",
+  branchEventDeleted: "Branch dihapus",
+  branchEventDetached: "HEAD terlepas",
+  branchEventCreatedText: (branch: string) => `Branch ${branch} dibuat`,
+  branchEventDeletedText: (branch: string) => `Branch ${branch} dihapus`,
+  branchEventSwitchedText: (from: string, to: string) => `Pindah branch: ${from} → ${to}`,
+  branchEventSwitchedFromDetached: (to: string) => `Pindah branch: detached HEAD → ${to}`,
+  branchEventDetachedText: (short: string, from: string | null) =>
+    from ? `HEAD terlepas di ${short} (dari ${from})` : `HEAD terlepas di ${short}`,
+  branchSourceSnapback: "Snapback",
+  branchSourceGit: "Git / agent",
+  branchSourceRestore: "Pemulihan",
+  snapshotBranchTitle: (branch: string, head: string | null) =>
+    head ? `Branch ${branch} · commit ${head}` : `Branch ${branch}`,
+  snapshotDetachedTitle: (head: string) => `HEAD terlepas di commit ${head}`,
+  toastBranchCreated: (name: string) => `Branch '${name}' dibuat.`,
+  toastBranchCreatedSwitched: (name: string) => `Branch '${name}' dibuat dan langsung diaktifkan.`,
+  toastBranchSwitched: (name: string) => `Berpindah ke branch '${name}'.`,
+  toastBranchDeleted: (name: string) => `Branch '${name}' dihapus.`,
+
+  // Timeline: grup tanggal & pemisah rentang waktu
+  timelineCollapse: "Sembunyikan grup",
+  timelineExpand: "Tampilkan grup",
+  timelineAddSeparator: "Tambah pemisah",
+  timelineRangeTitle: "Pemisah rentang waktu",
+  timelineRangeSub:
+    "Buat bagian bernama untuk rentang waktu tertentu. Snapshot di dalam rentang akan dikelompokkan di bawah pemisah ini dan bisa ditutup/dibuka seperti grup tanggal.",
+  timelineRangeDefaultName: "Rentang waktu",
+  timelineRangeName: "Nama pemisah (opsional)",
+  timelineRangeNamePlaceholder: "mis. Rilis v0.4",
+  timelineRangeStart: "Mulai",
+  timelineRangeEnd: "Selesai",
+  timelineRangeAdd: "Tambah pemisah",
+  timelineRangeDelete: "Hapus",
+  timelineRangeDeleteLabel: (name: string) => `Hapus pemisah ${name}`,
+  timelineRangeEmpty: "Belum ada pemisah. Buat satu untuk menandai rentang waktu di timeline.",
+  timelineRangeInvalidTime: "Isi waktu mulai dan selesai yang valid.",
+  timelineRangeInvalidOrder: "Waktu selesai harus setelah waktu mulai.",
+  timelineRangeOverlap: "Rentang ini beririsan dengan pemisah yang sudah ada.",
+
+  // Sampah checkpoint
+  deletePoint: "Buang ke sampah",
+  deletePointTitle: "Pindahkan titik ini ke sampah Snapback (masih bisa dipulihkan)",
+  toastSnapshotTrashed: (id: number) =>
+    `Titik #${id} dipindahkan ke sampah. Masih bisa dipulihkan dari tab Sampah.`,
+  toastSnapshotTrashFailed: "Gagal memindahkan titik ke sampah",
+  trashTab: "Sampah",
+  trashTitle: "Sampah checkpoint",
+  trashSub:
+    "Checkpoint di sampah tetap bisa dipulihkan ke timeline. Hapus permanen membuang file cadangannya dan tidak bisa dibatalkan.",
+  trashEmptyTitle: "Sampah kosong",
+  trashEmptyBody: "Checkpoint yang dibuang dari timeline akan muncul di sini dan masih bisa dipulihkan.",
+  trashDeletedAt: (when: string) => `Dibuang ${when}`,
+  trashPickHint: "Pilih checkpoint di kiri untuk memulihkan atau menghapus permanen.",
+  trashRestore: "Pulihkan ke timeline",
+  trashRestoring: "Memulihkan…",
+  trashPurge: "Hapus permanen",
+  trashPurging: "Menghapus permanen…",
+  trashPurgeTitle: "Hapus permanen titik ini?",
+  trashPurgeBody: (id: number) =>
+    `Titik #${id} beserta file cadangannya yang tidak lagi dipakai akan dihapus permanen. Tindakan ini tidak bisa dibatalkan.`,
+  trashPurgeConfirm: "Hapus permanen",
+  toastTrashRestored: (id: number) => `Titik #${id} dikembalikan ke timeline.`,
+  toastTrashRestoreFailed: "Gagal memulihkan titik dari sampah",
+  toastSnapshotPurged: (id: number, blobs: number) =>
+    `Titik #${id} dihapus permanen (${blobs} blob dibersihkan).`,
+  toastSnapshotPurgeFailed: "Gagal menghapus titik secara permanen",
+
+  // Peringatan branch saat restore
+  branchMismatchTitle: "Snapshot berasal dari branch lain",
+  branchMismatchBody: (snapshotBranch: string, currentBranch: string) =>
+    `Snapshot ini dibuat di branch '${snapshotBranch}', sedangkan branch aktif sekarang '${currentBranch}'. Restore tidak akan memindah branch tanpa izinmu.`,
+  branchMismatchNoBranch: "tanpa branch / detached HEAD",
+  branchMismatchFileOnlyHint: "Pulihkan isi file saja dan biarkan branch aktif sekarang apa adanya.",
+  branchMismatchFileOnly: "Pulihkan file saja",
+  branchMismatchSwitchHint: (snapshotBranch: string) =>
+    `Pindah ke branch '${snapshotBranch}' lebih dulu (cadangan aman dibuat otomatis), lalu pulihkan. Setelah itu snapshot ini bisa dipulihkan dengan satu klik.`,
+  branchMismatchSwitch: (snapshotBranch: string) => `Pindah ke '${snapshotBranch}' lalu pulihkan`,
+  branchMismatchNoSwitch: (root: string) =>
+    `Proyek ini ada di subfolder repositori (${root}), jadi Snapback tidak bisa berpindah branch otomatis. Pindah branch manual dari root repo, lalu coba lagi.`,
+  branchMismatchBranchGone: (branch: string) =>
+    `Branch '${branch}' sudah tidak ada di repositori, jadi hanya restore file saja yang tersedia.`,
+  branchMismatchNoSwitchGeneric:
+    "Snapback tidak bisa berpindah otomatis ke branch snapshot ini. Pindah branch manual lalu coba lagi.",
+
+  // Hapus proyek dari Snapback
+  projectRemoveMenu: "Hapus proyek dari Snapback…",
+  projectRemoveTitle: "Hapus proyek dari Snapback",
+  projectRemoveBody: (name: string) =>
+    `Proyek '${name}' akan dihapus dari Snapback. Folder proyek dan file aslimu di disk TIDAK akan pernah dihapus.`,
+  projectRemovePath: (path: string) => `Folder proyek (tidak akan disentuh): ${path}`,
+  projectRemoveSoft: "Pindah ke sampah Snapback",
+  projectRemoveSoftSub:
+    "Proyek disembunyikan dari daftar dan riwayatnya tetap tersimpan. Kamu bisa memulihkannya kapan saja.",
+  projectRemovePermanent: "Hapus permanen riwayat proyek",
+  projectRemovePermanentSub:
+    "Semua snapshot dan riwayat proyek di Snapback dibersihkan. Folder proyekmu tetap aman.",
+  projectRemovePermanentWarn:
+    "Peringatan: riwayat dan snapshot proyek di Snapback akan hilang permanen dan tidak bisa dipulihkan. Folder proyek di disk tidak ikut dihapus.",
+  projectRemovePermanentCheck: "Saya paham riwayat proyek di Snapback akan hilang permanen.",
+  projectRemoveConfirm: "Hapus dari Snapback",
+  projectRemoveConfirmPermanent: "Hapus permanen riwayat",
+  projectRemoving: "Menghapus…",
+  projectRemovedSection: "Dihapus dari Snapback",
+  projectRestore: "Pulihkan",
+  projectRestoring: "Memulihkan…",
+  projectRestoreTitle: (name: string) => `Pulihkan proyek '${name}' ke Snapback`,
+  toastProjectRemoved: (name: string) =>
+    `Proyek '${name}' dihapus dari Snapback. Folder proyekmu tidak disentuh.`,
+  toastProjectRemovedPermanent: (name: string) =>
+    `Riwayat proyek '${name}' dihapus permanen dari Snapback. Folder proyekmu tidak disentuh.`,
+  toastProjectRemoveFailed: "Gagal menghapus proyek dari Snapback",
+  toastProjectRestored: (name: string) => `Proyek '${name}' dipulihkan ke Snapback.`,
+  toastProjectRestoreFailed: "Gagal memulihkan proyek",
 };
 
 export type T = typeof id;

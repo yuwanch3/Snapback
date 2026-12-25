@@ -1,5 +1,12 @@
 import type { T } from "./i18n";
-import type { FileChange, FileChangeKind, RestoreResult, Snapshot } from "./types";
+import type {
+  BranchEvent,
+  BranchEventKind,
+  FileChange,
+  FileChangeKind,
+  RestoreResult,
+  Snapshot,
+} from "./types";
 
 export interface ChangeCounts {
   added: number;
@@ -57,6 +64,35 @@ export function formatDayLabel(tsMs: number, nowMs: number, t: T): string {
   return `${d.getDate()} ${month}${sameYear ? "" : ` ${d.getFullYear()}`}`;
 }
 
+/** Stable local calendar-day key (YYYY-MM-DD) used to group timeline rows. */
+export function localDateKey(tsMs: number): string {
+  const d = new Date(tsMs);
+  if (Number.isNaN(d.getTime())) return "invalid";
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${month}-${day}`;
+}
+
+function shortDateLabel(tsMs: number, t: T): string {
+  const d = new Date(tsMs);
+  if (Number.isNaN(d.getTime())) return "--";
+  const month = t.months[d.getMonth()] ?? "";
+  return `${d.getDate()} ${month} ${d.getFullYear()}`;
+}
+
+/** "25 Des 2026 14:00 – 15:30" (end date repeated when the range crosses midnight). */
+export function formatRangeSpan(startMs: number, endMs: number, t: T): string {
+  const s = new Date(startMs);
+  const e = new Date(endMs);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return "-";
+  const startLabel = `${shortDateLabel(startMs, t)} ${formatClock(startMs)}`;
+  const sameDay = localDateKey(startMs) === localDateKey(endMs);
+  const endLabel = sameDay
+    ? formatClock(endMs)
+    : `${shortDateLabel(endMs, t)} ${formatClock(endMs)}`;
+  return `${startLabel} – ${endLabel}`;
+}
+
 /** Turn an unknown thrown value (Tauri rejects with strings) into text. */
 export function errorText(err: unknown): string {
   if (typeof err === "string") return err;
@@ -112,6 +148,48 @@ export function sourceLabel(source: string, t: T): string {
   if (source === "cli:wrap") return t.sourceCli;
   if (source.startsWith("mcp:")) return t.sourceMcp;
   if (source.startsWith("cli:")) return t.sourceCli;
+  return source;
+}
+
+/** Short commit hash shown in branch badges and the branch button. */
+export function shortHead(head: string | null | undefined): string {
+  const trimmed = head?.trim() ?? "";
+  return trimmed ? trimmed.slice(0, 7) : "";
+}
+
+export function branchEventKindLabel(kind: BranchEventKind, t: T): string {
+  switch (kind) {
+    case "created":
+      return t.branchEventCreated;
+    case "switched":
+      return t.branchEventSwitched;
+    case "deleted":
+      return t.branchEventDeleted;
+    case "detached":
+      return t.branchEventDetached;
+  }
+}
+
+/** Localized branch event text composed from the structured event fields. */
+export function branchEventSummary(event: BranchEvent, t: T): string {
+  switch (event.kind) {
+    case "created":
+      return t.branchEventCreatedText(event.branch);
+    case "deleted":
+      return t.branchEventDeletedText(event.branch);
+    case "switched":
+      return event.previous_branch
+        ? t.branchEventSwitchedText(event.previous_branch, event.branch)
+        : t.branchEventSwitchedFromDetached(event.branch);
+    case "detached":
+      return t.branchEventDetachedText(event.branch, event.previous_branch);
+  }
+}
+
+export function branchSourceLabel(source: string, t: T): string {
+  if (source === "snapback") return t.branchSourceSnapback;
+  if (source === "git") return t.branchSourceGit;
+  if (source === "restore") return t.branchSourceRestore;
   return source;
 }
 

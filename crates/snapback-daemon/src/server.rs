@@ -7,10 +7,12 @@ use interprocess::local_socket::{
 };
 use snapback_core::db::now_ms;
 use snapback_core::engine::root_key;
-use snapback_core::watcher::{spawn_watcher, WatchHandle};
+use snapback_core::git::{self, BranchObservation};
+use snapback_core::watcher::{spawn_watcher_with_options, WatchHandle, WatchOptions};
 use snapback_core::{CoreError, Engine, RestoreOutcome};
 use snapback_protocol::{
-    DaemonEvent, DaemonRequest, DaemonResponse, ProjectInfo, RunInfo, Snapshot, PROTOCOL_VERSION,
+    BranchEvent, DaemonEvent, DaemonRequest, DaemonResponse, GitStatus, ProjectInfo, RunInfo,
+    Snapshot, PROTOCOL_VERSION,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -38,6 +40,7 @@ pub struct ProjectState {
     watched: AtomicBool,
     active_agent: Mutex<Option<String>>,
     watcher: Mutex<Option<WatchHandle>>,
+    branch_seen: Mutex<Option<BranchObservation>>,
 }
 
 impl ProjectState {
@@ -50,6 +53,7 @@ impl ProjectState {
             watched: AtomicBool::new(false),
             active_agent: Mutex::new(None),
             watcher: Mutex::new(None),
+            branch_seen: Mutex::new(None),
         }
     }
 }
@@ -144,11 +148,11 @@ impl Daemon {
         }
     }
 
-    async fn hydrated_projects(&self) -> Result<Vec<ProjectInfo>, CoreError> {
+    async fn hydrated_projects(&self, include_deleted: bool) -> Result<Vec<ProjectInfo>, CoreError> {
         let engine = Arc::clone(&self.engine);
         let mut projects = run_blocking(move || {
             let eng = lock_engine(&engine);
-            eng.list_projects()
+            eng.list_projects_with_deleted(include_deleted)
         })
         .await?;
         for project in projects.iter_mut() {
@@ -158,9 +162,194 @@ impl Daemon {
     }
 
     async fn publish_projects_changed(&self) {
-        match self.hydrated_projects().await {
+        match self.hydrated_projects(false).await {
             Ok(projects) => self.publish(DaemonEvent::ProjectsChanged { projects }),
             Err(err) => tracing::warn!(%err, "gagal memuat daftar project untuk event"),
+        }
+    }
+
+    fn sync_branch_seen(&self, project_id: &str, status: &GitStatus) {
+        if let Some(state) = self.get_state(project_id) {
+            if !status.is_repo {
+                *lock_mutex(&state.branch_seen) = None;
+            } else {
+                *lock_mutex(&state.branch_seen) =
+                    Some(BranchObservation::from_status(status));
+            }
+        }
+    }
+
+    fn publish_branch_updates(&self, root_path: &str, status: GitStatus, events: Vec<BranchEvent>) {
+        for event in events {
+            self.publish(DaemonEvent::BranchEventCreated {
+                root_path: root_path.to_string(),
+                branch_event: event,
+            });
+        }
+        self.publish(DaemonEvent::BranchStatusChanged {
+            root_path: root_path.to_string(),
+            status,
+        });
+    }
+
+    /// Re-establish watchers for every active project when the daemon starts
+    /// (for example right after boot): runtime watch state is in-memory only,
+    /// so without this a hidden/background start would record nothing until a
+    /// project row is touched again.
+    pub async fn auto_watch_projects(self: &Arc<Self>) {
+        let projects = match self.hydrated_projects(false).await {
+            Ok(projects) => projects,
+            Err(err) => {
+                tracing::warn!(%err, "gagal memuat project untuk auto-watch");
+                return;
+            }
+        };
+        for project in projects {
+            let root = PathBuf::from(&project.root_path);
+            if !root.is_dir() {
+                continue;
+            }
+            let response = self
+                .handle_request(DaemonRequest::WatchProject { root_path: root })
+                .await;
+            if let DaemonResponse::Err { message } = response {
+                tracing::warn!(
+                    project = %project.root_path,
+                    %message,
+                    "auto-watch project gagal saat daemon mulai"
+                );
+            }
+        }
+    }
+
+    /// Spawn the recursive watcher for a project if none is running yet.
+    fn spawn_project_watcher(
+        &self,
+        state: &Arc<ProjectState>,
+        root: &Path,
+        project_id: &str,
+        include_hidden: bool,
+    ) -> Result<(), CoreError> {
+        let mut guard = lock_mutex(&state.watcher);
+        if guard.is_some() {
+            return Ok(());
+        }
+        let config = self.config_snapshot();
+        let tx_flush = self.internal_tx.clone();
+        let tx_error = self.internal_tx.clone();
+        let pid_flush = project_id.to_string();
+        let pid_error = project_id.to_string();
+        let handle = spawn_watcher_with_options(
+            root.to_path_buf(),
+            config,
+            Arc::clone(&state.paused),
+            Arc::clone(&state.last_activity),
+            WatchOptions { include_hidden },
+            Arc::new(move |_paths| {
+                let _ = tx_flush.send(InternalMsg::WatcherFlush {
+                    project_id: pid_flush.clone(),
+                });
+            }),
+            Arc::new(move |message| {
+                let _ = tx_error.send(InternalMsg::WatcherError {
+                    project_id: pid_error.clone(),
+                    message,
+                });
+            }),
+        )?;
+        *guard = Some(handle);
+        Ok(())
+    }
+
+    /// Stop any running watcher for a project state.
+    async fn stop_project_watcher(&self, state: &Arc<ProjectState>) -> Result<(), CoreError> {
+        let old = { lock_mutex(&state.watcher).take() };
+        if let Some(mut handle) = old {
+            run_blocking(move || {
+                handle.stop();
+                Ok(())
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Lightweight poll for branch-only actions made outside Snapback (for
+    /// example `git switch -c` run directly by an AI agent). Only watched
+    /// projects are polled. The initial observation is silent.
+    pub async fn poll_branches(self: &Arc<Self>) {
+        let states: Vec<Arc<ProjectState>> = self
+            .projects
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for state in states {
+            if !state.watched.load(Ordering::SeqCst) || state.paused.load(Ordering::SeqCst) {
+                continue;
+            }
+            let root = state.root_path.clone();
+            let project_id = state.project_id.clone();
+            let observed = run_blocking(move || {
+                let status = git::status(&root);
+                if !status.is_repo {
+                    return Ok::<_, CoreError>((None, status));
+                }
+                Some(BranchObservation::from_status(&status))
+                    .map(|obs| (Some(obs), status))
+                    .ok_or_else(|| CoreError::Invalid("observasi branch gagal".into()))
+            })
+            .await;
+            let Ok((current, status)) = observed else {
+                continue;
+            };
+            let (previous, changed) = {
+                let mut seen = lock_mutex(&state.branch_seen);
+                let previous = seen.clone();
+                let changed = matches!(
+                    (&previous, &current),
+                    (Some(prev), Some(curr)) if prev != curr
+                );
+                *seen = current.clone();
+                (previous, changed)
+            };
+            if !changed {
+                if previous.is_none() && status.is_repo {
+                    self.publish(DaemonEvent::BranchStatusChanged {
+                        root_path: state.root_path.to_string_lossy().into_owned(),
+                        status,
+                    });
+                }
+                continue;
+            }
+            let current = current.expect("changed berarti currentada");
+            let previous = previous.expect("changed berarti previous ada");
+            let engine = Arc::clone(&self.engine);
+            let pid = project_id.clone();
+            let prev_clone = previous.clone();
+            let curr_clone = current.clone();
+            let recorded = run_blocking(move || {
+                let mut eng = lock_engine(&engine);
+                eng.record_observed_branch_change(&pid, &prev_clone, &curr_clone, "git")
+            })
+            .await;
+            match recorded {
+                Ok(events) => {
+                    let root_path = state.root_path.to_string_lossy().into_owned();
+                    for event in &events {
+                        self.publish(DaemonEvent::BranchEventCreated {
+                            root_path: root_path.clone(),
+                            branch_event: event.clone(),
+                        });
+                    }
+                    self.publish(DaemonEvent::BranchStatusChanged {
+                        root_path,
+                        status,
+                    });
+                }
+                Err(err) => tracing::warn!(%err, "gagal mencatat event branch"),
+            }
         }
     }
 
@@ -238,7 +427,7 @@ impl Daemon {
             }))),
 
             DaemonRequest::DaemonStatus => {
-                let projects = self.hydrated_projects().await?;
+                let projects = self.hydrated_projects(false).await?;
                 Ok(DaemonResponse::ok(serde_json::json!({
                     "version": env!("CARGO_PKG_VERSION"),
                     "protocol": PROTOCOL_VERSION,
@@ -248,9 +437,75 @@ impl Daemon {
                 })))
             }
 
-            DaemonRequest::ListProjects => {
-                let projects = self.hydrated_projects().await?;
+            DaemonRequest::ListProjects { include_deleted } => {
+                let projects = self.hydrated_projects(include_deleted).await?;
                 Ok(DaemonResponse::ok(projects))
+            }
+
+            DaemonRequest::RemoveProject {
+                root_path,
+                permanent,
+            } => {
+                let engine = Arc::clone(&self.engine);
+                let root = root_path.clone();
+                let project = match run_blocking(move || {
+                    let eng = lock_engine(&engine);
+                    eng.resolve_project(&root)
+                })
+                .await
+                {
+                    Ok(project) => project,
+                    Err(CoreError::ProjectNotFound(_)) => {
+                        return Err(CoreError::ProjectNotFound(root_path.to_string_lossy().into_owned()));
+                    }
+                    Err(err) => return Err(err),
+                };
+
+                // Stop watching and drop runtime state first so no poll/flush
+                // touches the project while it is being removed.
+                let removed = self
+                    .projects
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&project.id);
+                if let Some(state) = removed {
+                    state.watched.store(false, Ordering::SeqCst);
+                    let watcher_slot = { lock_mutex(&state.watcher).take() };
+                    if let Some(mut handle) = watcher_slot {
+                        run_blocking(move || {
+                            handle.stop();
+                            Ok(())
+                        })
+                        .await?;
+                    }
+                }
+
+                let engine = Arc::clone(&self.engine);
+                let root = PathBuf::from(&project.root_path);
+                let result = run_blocking(move || {
+                    let mut eng = lock_engine(&engine);
+                    eng.remove_project(&root, permanent)
+                })
+                .await?;
+                self.publish_projects_changed().await;
+                Ok(DaemonResponse::ok(serde_json::json!({
+                    "removed": true,
+                    "permanent": permanent,
+                    "project": result,
+                    "user_files_deleted": false,
+                })))
+            }
+
+            DaemonRequest::RestoreProject { root_path } => {
+                let engine = Arc::clone(&self.engine);
+                let root = root_path.clone();
+                let project = run_blocking(move || {
+                    let mut eng = lock_engine(&engine);
+                    eng.restore_project(&root)
+                })
+                .await?;
+                self.publish_projects_changed().await;
+                Ok(DaemonResponse::ok(project))
             }
 
             DaemonRequest::WatchProject { root_path } => {
@@ -265,48 +520,154 @@ impl Daemon {
                 let canonical = PathBuf::from(&project.root_path);
                 let state = self.get_or_create_state(&project.id, &canonical);
 
-                let spawn_result: Result<(), CoreError> = {
-                    let mut guard = lock_mutex(&state.watcher);
-                    if guard.is_none() {
-                        let config = self.config_snapshot();
-                        let tx_flush = self.internal_tx.clone();
-                        let tx_error = self.internal_tx.clone();
-                        let pid_flush = project.id.clone();
-                        let pid_error = project.id.clone();
-                        match spawn_watcher(
-                            canonical.clone(),
-                            config,
-                            Arc::clone(&state.paused),
-                            Arc::clone(&state.last_activity),
-                            Arc::new(move |_paths| {
-                                let _ = tx_flush.send(InternalMsg::WatcherFlush {
-                                    project_id: pid_flush.clone(),
-                                });
-                            }),
-                            Arc::new(move |message| {
-                                let _ = tx_error.send(InternalMsg::WatcherError {
-                                    project_id: pid_error.clone(),
-                                    message,
-                                });
-                            }),
-                        ) {
-                            Ok(handle) => {
-                                *guard = Some(handle);
-                                Ok(())
-                            }
-                            Err(err) => Err(err),
-                        }
-                    } else {
-                        Ok(())
-                    }
-                };
-                spawn_result?;
+                self.spawn_project_watcher(
+                    &state,
+                    &canonical,
+                    &project.id,
+                    project.watch_hidden,
+                )?;
                 state.watched.store(true, Ordering::SeqCst);
                 project.watched = true;
                 project.active_agent = lock_mutex(&state.active_agent).clone();
                 let last = state.last_activity.load(Ordering::SeqCst);
                 if last > 0 {
                     project.last_activity_ms = Some(last);
+                }
+
+                self.publish_projects_changed().await;
+                Ok(DaemonResponse::ok(project))
+            }
+
+            DaemonRequest::RefreshWatch { root_path } => {
+                let engine = Arc::clone(&self.engine);
+                let root = root_path.clone();
+                let mut project = run_blocking(move || {
+                    let mut eng = lock_engine(&engine);
+                    eng.ensure_project(&root)
+                })
+                .await?;
+
+                let canonical = PathBuf::from(&project.root_path);
+                let state = self.get_or_create_state(&project.id, &canonical);
+                self.stop_project_watcher(&state).await?;
+                if let Err(err) =
+                    self.spawn_project_watcher(&state, &canonical, &project.id, project.watch_hidden)
+                {
+                    state.watched.store(false, Ordering::SeqCst);
+                    return Err(err);
+                }
+                state.watched.store(true, Ordering::SeqCst);
+
+                // Capture any changes made while the watcher was stale/stopped.
+                let engine = Arc::clone(&self.engine);
+                let pid = project.id.clone();
+                let (snapshot, hydrated) = run_blocking(move || {
+                    let mut eng = lock_engine(&engine);
+                    let snapshot = eng.create_watcher_checkpoint(&pid)?;
+                    let hydrated = eng.project_by_id(&pid)?;
+                    Ok::<_, CoreError>((snapshot, hydrated))
+                })
+                .await?;
+
+                if let Some(hydrated) = hydrated {
+                    project = hydrated;
+                }
+                project.watched = true;
+                project.active_agent = lock_mutex(&state.active_agent).clone();
+                let last = state.last_activity.load(Ordering::SeqCst);
+                if last > 0 {
+                    project.last_activity_ms = Some(last);
+                }
+
+                if let Some(snapshot) = snapshot {
+                    self.publish(DaemonEvent::SnapshotCreated {
+                        root_path: project.root_path.clone(),
+                        snapshot,
+                    });
+                }
+                let git_root = canonical.clone();
+                let status = run_blocking(move || Ok::<_, CoreError>(git::status(&git_root))).await?;
+                let current = if status.is_repo {
+                    Some(BranchObservation::from_status(&status))
+                } else {
+                    None
+                };
+                let (previous, changed) = {
+                    let mut seen = lock_mutex(&state.branch_seen);
+                    let previous = seen.clone();
+                    let changed = matches!(
+                        (&previous, &current),
+                        (Some(prev), Some(curr)) if prev != curr
+                    );
+                    *seen = current.clone();
+                    (previous, changed)
+                };
+                let recorded = if changed {
+                    let previous = previous.expect("changed berarti previous ada");
+                    let current = current.expect("changed berarti current ada");
+                    let engine = Arc::clone(&self.engine);
+                    let pid = project.id.clone();
+                    run_blocking(move || {
+                        let mut eng = lock_engine(&engine);
+                        eng.record_observed_branch_change(&pid, &previous, &current, "git")
+                    })
+                    .await
+                } else {
+                    Ok(Vec::new())
+                };
+                match recorded {
+                    Ok(events) => {
+                        for event in &events {
+                            self.publish(DaemonEvent::BranchEventCreated {
+                                root_path: project.root_path.clone(),
+                                branch_event: event.clone(),
+                            });
+                        }
+                        if status.is_repo {
+                            self.publish(DaemonEvent::BranchStatusChanged {
+                                root_path: canonical.to_string_lossy().into_owned(),
+                                status,
+                            });
+                        }
+                    }
+                    Err(err) => tracing::warn!(%err, "gagal mencatat event branch saat refresh"),
+                }
+                self.publish_projects_changed().await;
+                Ok(DaemonResponse::ok(project))
+            }
+
+            DaemonRequest::SetWatchHidden {
+                root_path,
+                enabled,
+            } => {
+                let engine = Arc::clone(&self.engine);
+                let root = root_path.clone();
+                let mut project = run_blocking(move || {
+                    let mut eng = lock_engine(&engine);
+                    eng.set_watch_hidden(&root, enabled)
+                })
+                .await?;
+
+                if let Some(state) = self.get_state(&project.id) {
+                    if state.watched.load(Ordering::SeqCst) {
+                        self.stop_project_watcher(&state).await?;
+                        if let Err(err) = self.spawn_project_watcher(
+                            &state,
+                            Path::new(&project.root_path),
+                            &project.id,
+                            project.watch_hidden,
+                        ) {
+                            state.watched.store(false, Ordering::SeqCst);
+                            return Err(err);
+                        }
+                        state.watched.store(true, Ordering::SeqCst);
+                    }
+                    project.watched = state.watched.load(Ordering::SeqCst);
+                    project.active_agent = lock_mutex(&state.active_agent).clone();
+                    let last = state.last_activity.load(Ordering::SeqCst);
+                    if last > 0 {
+                        project.last_activity_ms = Some(last);
+                    }
                 }
 
                 self.publish_projects_changed().await;
@@ -347,24 +708,13 @@ impl Daemon {
                     Err(err) => return Err(err),
                 };
 
-                let removed = self
-                    .projects
-                    .write()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .remove(&project.id);
-                if let Some(state) = removed {
+                // Keep the runtime state (minus the watcher) so the branch
+                // observation baseline survives an unwatch -> refresh cycle
+                // and branch-only actions made in between are still recorded.
+                if let Some(state) = self.get_state(&project.id) {
                     state.watched.store(false, Ordering::SeqCst);
-                    let watcher_slot = {
-                        let mut guard = lock_mutex(&state.watcher);
-                        guard.take()
-                    };
-                    if let Some(mut handle) = watcher_slot {
-                        run_blocking(move || {
-                            handle.stop();
-                            Ok(())
-                        })
-                        .await?;
-                    }
+                    *lock_mutex(&state.active_agent) = None;
+                    self.stop_project_watcher(&state).await?;
                 }
                 self.publish_projects_changed().await;
                 Ok(DaemonResponse::ok(serde_json::json!({
@@ -532,6 +882,87 @@ impl Daemon {
                 Ok(DaemonResponse::ok(snapshot))
             }
 
+            DaemonRequest::TrashSnapshot {
+                root_path,
+                snapshot_id,
+            } => {
+                let engine = Arc::clone(&self.engine);
+                let root = root_path.clone();
+                let (snapshot, project_root) = run_blocking(move || {
+                    let mut eng = lock_engine(&engine);
+                    let snapshot = eng.trash_snapshot(&root, snapshot_id)?;
+                    let project_root = eng
+                        .project_by_id(&snapshot.project_id)?
+                        .map(|p| p.root_path)
+                        .unwrap_or_default();
+                    Ok::<_, CoreError>((snapshot, project_root))
+                })
+                .await?;
+                self.publish(DaemonEvent::SnapshotRemoved {
+                    root_path: project_root,
+                    snapshot_id,
+                    permanent: false,
+                });
+                self.publish_projects_changed().await;
+                Ok(DaemonResponse::ok(snapshot))
+            }
+
+            DaemonRequest::ListTrashedSnapshots { root_path, limit } => {
+                let engine = Arc::clone(&self.engine);
+                let snapshots: Vec<Snapshot> = run_blocking(move || {
+                    let eng = lock_engine(&engine);
+                    eng.list_trashed_snapshots(&root_path, limit)
+                })
+                .await?;
+                Ok(DaemonResponse::ok(snapshots))
+            }
+
+            DaemonRequest::RestoreTrashedSnapshot {
+                root_path,
+                snapshot_id,
+            } => {
+                let engine = Arc::clone(&self.engine);
+                let root = root_path.clone();
+                let (snapshot, project_root) = run_blocking(move || {
+                    let mut eng = lock_engine(&engine);
+                    let snapshot = eng.restore_trashed_snapshot(&root, snapshot_id)?;
+                    let project_root = eng
+                        .project_by_id(&snapshot.project_id)?
+                        .map(|p| p.root_path)
+                        .unwrap_or_default();
+                    Ok::<_, CoreError>((snapshot, project_root))
+                })
+                .await?;
+                self.publish(DaemonEvent::SnapshotCreated {
+                    root_path: project_root,
+                    snapshot: snapshot.clone(),
+                });
+                self.publish_projects_changed().await;
+                Ok(DaemonResponse::ok(snapshot))
+            }
+
+            DaemonRequest::PurgeSnapshot {
+                root_path,
+                snapshot_id,
+            } => {
+                let engine = Arc::clone(&self.engine);
+                let root = root_path.clone();
+                let (result, project_root) = run_blocking(move || {
+                    let mut eng = lock_engine(&engine);
+                    let result = eng.purge_snapshot(&root, snapshot_id)?;
+                    let project = eng.resolve_project(Path::new(&root))?;
+                    Ok::<_, CoreError>((result, project.root_path))
+                })
+                .await?;
+                self.publish(DaemonEvent::SnapshotRemoved {
+                    root_path: project_root,
+                    snapshot_id,
+                    permanent: true,
+                });
+                self.publish_projects_changed().await;
+                Ok(DaemonResponse::ok(result))
+            }
+
             DaemonRequest::GetSnapshotDiff {
                 root_path,
                 snapshot_id,
@@ -562,6 +993,8 @@ impl Daemon {
                 force_overwrite_conflicts,
                 ignore_active_edits,
                 filter_rel_paths,
+                switch_branch,
+                ignore_branch_mismatch,
             } => {
                 let engine = Arc::clone(&self.engine);
                 let root = root_path.clone();
@@ -609,12 +1042,14 @@ impl Daemon {
 
                     let result = {
                         let mut eng = lock_engine(&engine);
-                        eng.restore_filtered(
+                        eng.restore_with_options(
                             &root,
                             target_snapshot_id,
                             &scope,
                             force_overwrite_conflicts,
                             filter_rel_paths.as_deref(),
+                            switch_branch,
+                            ignore_branch_mismatch,
                         )
                     };
                     std::thread::sleep(Duration::from_millis(pause_ms));
@@ -629,7 +1064,28 @@ impl Daemon {
                     RestoreOutcome::Conflicts(conflicts) => {
                         Ok(DaemonResponse::Conflict { conflicts })
                     }
+                    RestoreOutcome::BranchMismatch(info) => Ok(DaemonResponse::BranchMismatch {
+                        current_branch: info.current_branch,
+                        snapshot_branch: info.snapshot_branch,
+                        can_switch: info.can_switch,
+                        message: info.message,
+                    }),
                     RestoreOutcome::Restored(result) => {
+                        if switch_branch {
+                            let root = PathBuf::from(&project.root_path);
+                            let root_for_task = root.clone();
+                            if let Ok(status) = run_blocking(move || {
+                                Ok::<_, CoreError>(git::status(&root_for_task))
+                            })
+                            .await
+                            {
+                                self.sync_branch_seen(&project.id, &status);
+                                self.publish(DaemonEvent::BranchStatusChanged {
+                                    root_path: project.root_path.clone(),
+                                    status,
+                                });
+                            }
+                        }
                         self.publish(DaemonEvent::RestoreCompleted {
                             root_path: project.root_path.clone(),
                             result: result.clone(),
@@ -649,6 +1105,92 @@ impl Daemon {
                 .await?;
                 self.publish_projects_changed().await;
                 Ok(DaemonResponse::ok(stats))
+            }
+
+            DaemonRequest::ListBranches { root_path } => {
+                let engine = Arc::clone(&self.engine);
+                let root = root_path.clone();
+                let status = run_blocking(move || {
+                    let mut eng = lock_engine(&engine);
+                    eng.list_branches(&root)
+                })
+                .await?;
+                if let Ok(project) = {
+                    let engine = Arc::clone(&self.engine);
+                    let root = root_path.clone();
+                    run_blocking(move || {
+                        let eng = lock_engine(&engine);
+                        eng.resolve_project(&root)
+                    })
+                    .await
+                } {
+                    self.sync_branch_seen(&project.id, &status);
+                }
+                Ok(DaemonResponse::ok(status))
+            }
+
+            DaemonRequest::CreateBranch {
+                root_path,
+                name,
+                switch,
+            } => {
+                let engine = Arc::clone(&self.engine);
+                let root = root_path.clone();
+                let (project_id, project_root, status, events) = run_blocking(move || {
+                    let mut eng = lock_engine(&engine);
+                    let (status, events) = eng.create_branch(&root, &name, switch)?;
+                    let project = eng
+                        .ensure_project(Path::new(&root))?
+                        .root_path;
+                    let project_id = eng
+                        .resolve_project(Path::new(&project))?
+                        .id;
+                    Ok::<_, CoreError>((project_id, project, status, events))
+                })
+                .await?;
+                self.sync_branch_seen(&project_id, &status);
+                self.publish_branch_updates(&project_root, status.clone(), events);
+                Ok(DaemonResponse::ok(status))
+            }
+
+            DaemonRequest::SwitchBranch { root_path, name } => {
+                let engine = Arc::clone(&self.engine);
+                let root = root_path.clone();
+                let (project_id, project_root, status, events) = run_blocking(move || {
+                    let mut eng = lock_engine(&engine);
+                    let (status, events) = eng.switch_branch(&root, &name)?;
+                    let project_id = eng.resolve_project(Path::new(&root))?.id;
+                    Ok::<_, CoreError>((project_id, root.to_string_lossy().into_owned(), status, events))
+                })
+                .await?;
+                self.sync_branch_seen(&project_id, &status);
+                self.publish_branch_updates(&project_root, status.clone(), events);
+                Ok(DaemonResponse::ok(status))
+            }
+
+            DaemonRequest::DeleteBranch { root_path, name } => {
+                let engine = Arc::clone(&self.engine);
+                let root = root_path.clone();
+                let (project_id, project_root, status, events) = run_blocking(move || {
+                    let mut eng = lock_engine(&engine);
+                    let (status, events) = eng.delete_branch(&root, &name)?;
+                    let project_id = eng.resolve_project(Path::new(&root))?.id;
+                    Ok::<_, CoreError>((project_id, root.to_string_lossy().into_owned(), status, events))
+                })
+                .await?;
+                self.sync_branch_seen(&project_id, &status);
+                self.publish_branch_updates(&project_root, status.clone(), events);
+                Ok(DaemonResponse::ok(status))
+            }
+
+            DaemonRequest::ListBranchEvents { root_path, limit } => {
+                let engine = Arc::clone(&self.engine);
+                let events = run_blocking(move || {
+                    let eng = lock_engine(&engine);
+                    eng.list_branch_events(&root_path, limit)
+                })
+                .await?;
+                Ok(DaemonResponse::ok(events))
             }
 
             DaemonRequest::SubscribeEvents { .. } => {
@@ -779,6 +1321,29 @@ pub async fn run_daemon(
         tokio::spawn(async move {
             while let Some(message) = internal_rx.recv().await {
                 daemon.handle_internal(message).await;
+            }
+        });
+    }
+
+    // Start watching every known active project immediately so a hidden or
+    // autostart launch records changes without the UI opening first.
+    {
+        let daemon = Arc::clone(&daemon);
+        tokio::spawn(async move {
+            daemon.auto_watch_projects().await;
+        });
+    }
+
+    // Lightweight branch monitor: detects branch-only actions performed by
+    // agents outside Snapback through the real `git` CLI.
+    {
+        let daemon = Arc::clone(&daemon);
+        let period = Duration::from_millis(800);
+        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        tokio::spawn(async move {
+            loop {
+                ticker.tick().await;
+                daemon.poll_branches().await;
             }
         });
     }

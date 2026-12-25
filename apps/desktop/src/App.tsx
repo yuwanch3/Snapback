@@ -8,7 +8,15 @@ import { StatusBar } from "./components/StatusBar";
 import { DetailPane } from "./components/DetailPane";
 import { RenameDialog } from "./components/RenameDialog";
 import { RestoreResultDialog } from "./components/RestoreResultDialog";
-import { ActiveWarningDialog, ConflictDialog } from "./components/WarningDialogs";
+import { ConfirmDialog } from "./components/ConfirmDialog";
+import { BranchDialog } from "./components/BranchDialog";
+import { TrashPane } from "./components/TrashPane";
+import { ProjectRemoveDialog } from "./components/ProjectRemoveDialog";
+import {
+  ActiveWarningDialog,
+  BranchMismatchDialog,
+  ConflictDialog,
+} from "./components/WarningDialogs";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { McpDialog } from "./components/McpDialog";
 import {
@@ -66,7 +74,19 @@ function Shell({
   } else {
     const selected = s.selectedSnapshot;
     let content: React.ReactNode;
-    if (s.loading && s.snapshots.length === 0) {
+    if (s.filter === "trash") {
+      content = (
+        <TrashPane
+          key={`${activeProject.id}:${s.selectedTrashedSnapshot?.id ?? "none"}`}
+          snapshot={s.selectedTrashedSnapshot}
+          rootPath={activeProject.root_path}
+          busy={s.busy}
+          nowMs={s.nowMs}
+          onRestore={(snapshot) => void s.handleRestoreTrashedSnapshot(snapshot)}
+          onPurge={s.requestPurgeSnapshot}
+        />
+      );
+    } else if (s.loading && s.snapshots.length === 0) {
       content = <LoadingView name={activeProject.name} />;
     } else if (s.snapshots.length === 0) {
       content = (
@@ -103,6 +123,7 @@ function Shell({
           onTabChange={s.setDetailTab}
           onTogglePinned={(snapshot) => void s.handleTogglePinned(snapshot)}
           onOpenRename={s.openRename}
+          onTrashSnapshot={(snapshot) => void s.handleTrashSnapshot(snapshot)}
           onRequestFullRestore={s.requestFullRestore}
           onRequestFilesRestore={s.requestFilesRestore}
           onUndoRun={s.requestUndoRun}
@@ -113,12 +134,17 @@ function Shell({
     body = (
       <div className="flex min-h-0 flex-1">
         <Sidebar
+          key={activeProject.id}
+          projectKey={activeProject.id}
           visibleSnapshots={s.visibleSnapshots}
+          trashedSnapshots={s.trashedSnapshots}
           filter={s.filter}
           selectedId={selected?.id ?? null}
+          selectedTrashId={s.selectedTrashId}
           nowMs={s.nowMs}
           onFilter={s.setFilter}
           onSelect={s.handleSelect}
+          onSelectTrash={s.selectTrashSnapshot}
         />
         {content}
       </div>
@@ -132,20 +158,27 @@ function Shell({
     >
       <Toolbar
         projects={s.projects}
+        removedProjects={s.removedProjects}
         activeProject={activeProject}
+        branchStatus={s.gitStatus}
         busy={s.busy}
         onChooseProject={s.chooseProject}
         onPickFolder={() => void s.pickFolder()}
         onStopWatching={() => void s.stopWatching()}
         onResumeWatch={() => void s.resumeWatch()}
+        onRefreshWatch={() => void s.refreshWatching()}
+        onToggleWatchHidden={(enabled) => void s.toggleWatchHidden(enabled)}
         onCheckpoint={() => void s.handleCheckpoint()}
+        onOpenBranches={s.openBranches}
         onOpenMcp={s.openMcp}
         onOpenSettings={s.openSettings}
+        onRemoveProject={s.openProjectRemove}
+        onRestoreProject={(project) => void s.handleRestoreProject(project)}
       />
 
       {body}
 
-      <StatusBar version={s.boot?.version ?? "0.3.0"} />
+      <StatusBar version={s.boot?.version ?? "0.4.0"} />
 
       <ToastHost toasts={s.toasts} onDismiss={s.dismissToast} />
 
@@ -161,6 +194,8 @@ function Shell({
           onLangChange={onLangChange}
           onClose={s.closeSettings}
           onAutostartChange={s.handleAutostartChange}
+          activeProject={activeProject}
+          onWatchHiddenChange={s.toggleWatchHidden}
           onOpenDataDir={s.handleOpenDataDir}
           onGc={s.handleGc}
         />
@@ -219,6 +254,54 @@ function Shell({
           onWait={s.cancelActiveWarn}
           onContinue={s.continueActive}
         />
+      )}
+
+      {s.branchMismatch && (
+        <BranchMismatchDialog
+          snapshotBranch={s.branchMismatch.snapshotBranch}
+          currentBranch={s.branchMismatch.currentBranch}
+          canSwitch={s.branchMismatch.canSwitch}
+          gitStatus={s.gitStatus}
+          busy={s.restoring}
+          onCancel={s.cancelBranchMismatch}
+          onFileOnly={s.continueBranchFileOnly}
+          onSwitchToBranch={s.continueBranchSwitch}
+        />
+      )}
+
+      {s.branchDialogOpen && activeProject && (
+        <BranchDialog
+          status={s.gitStatus}
+          events={s.branchEvents}
+          busy={s.busy === "branch"}
+          nowMs={s.nowMs}
+          onClose={s.closeBranches}
+          onCreate={s.handleCreateBranch}
+          onSwitch={s.handleSwitchBranch}
+          onDelete={s.handleDeleteBranch}
+        />
+      )}
+
+      {s.projectRemoveOpen && activeProject && (
+        <ProjectRemoveDialog
+          project={activeProject}
+          busy={s.busy === "project-remove"}
+          onClose={s.closeProjectRemove}
+          onConfirm={(permanent) => void s.handleRemoveProject(permanent)}
+        />
+      )}
+
+      {s.purgeTarget && (
+        <ConfirmDialog
+          title={t.trashPurgeTitle}
+          confirmLabel={t.trashPurgeConfirm}
+          busyLabel={t.trashPurging}
+          busy={s.busy === "trash-purge"}
+          onConfirm={() => void s.confirmPurgeSnapshot()}
+          onCancel={s.cancelPurgeSnapshot}
+        >
+          <p className="m-0">{t.trashPurgeBody(s.purgeTarget.id)}</p>
+        </ConfirmDialog>
       )}
     </div>
   );

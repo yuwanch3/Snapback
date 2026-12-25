@@ -7,6 +7,7 @@ import {
   formatDayLabel,
   kindLabel,
   kindTextClass,
+  shortHead,
   snapshotTitle,
   sourceLabel,
 } from "../format";
@@ -15,6 +16,7 @@ import { useSnapshotDiff } from "../hooks/useSnapshotDiff";
 import { Button, Spinner, cx } from "./ui";
 import { FileDiff } from "./FileDiff";
 import { SessionsTab } from "./SessionsTab";
+import { IconBranch } from "./icons";
 
 export function DetailPane({
   snapshot,
@@ -27,6 +29,7 @@ export function DetailPane({
   onTabChange,
   onTogglePinned,
   onOpenRename,
+  onTrashSnapshot,
   onRequestFullRestore,
   onRequestFilesRestore,
   onUndoRun,
@@ -41,6 +44,7 @@ export function DetailPane({
   onTabChange: (tab: DetailTab) => void;
   onTogglePinned: (snapshot: Snapshot) => void;
   onOpenRename: (snapshot: Snapshot) => void;
+  onTrashSnapshot: (snapshot: Snapshot) => void;
   onRequestFullRestore: (snapshot: Snapshot) => void;
   onRequestFilesRestore: (snapshot: Snapshot, relPaths: string[]) => void;
   onUndoRun: (run: RunInfo, files?: string[]) => void;
@@ -100,6 +104,22 @@ export function DetailPane({
           <div className="text-sm text-muted">
             {formatDayLabel(snapshot.created_at, nowMs, t)}, {formatClock(snapshot.created_at)}{" "}
             · {sourceLabel(snapshot.source, t)}
+            {(snapshot.git_branch || snapshot.git_head) && (
+              <>
+                {" · "}
+                <span
+                  className="inline-flex items-center gap-1 align-[-2px]"
+                  title={
+                    snapshot.git_branch
+                      ? t.snapshotBranchTitle(snapshot.git_branch, snapshot.git_head)
+                      : t.snapshotDetachedTitle(snapshot.git_head ?? "")
+                  }
+                >
+                  <IconBranch className="h-3 w-3" />
+                  {snapshot.git_branch ?? t.branchDetachedShort(shortHead(snapshot.git_head))}
+                </span>
+              </>
+            )}
           </div>
         </div>
         <Button
@@ -126,6 +146,16 @@ export function DetailPane({
           onClick={() => onOpenRename(snapshot)}
         >
           {t.renamePoint}
+        </Button>
+        <Button
+          variant="danger"
+          size="md"
+          disabled={isBusy}
+          title={t.deletePointTitle}
+          onClick={() => onTrashSnapshot(snapshot)}
+        >
+          {busy === "trash" && <Spinner className="h-3 w-3" />}
+          {t.deletePoint}
         </Button>
         <Button
           variant="primary"

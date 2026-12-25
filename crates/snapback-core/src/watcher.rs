@@ -2,6 +2,10 @@
 
 use crate::config::{EngineConfig, HARD_IGNORED_DIRS};
 use crate::CoreError;
+
+/// Internal Snapback folders that stay ignored even when hidden-folder
+/// watching is enabled (they must never be captured or restored).
+pub const ALWAYS_IGNORED_DIRS: &[&str] = &[".snapback", ".snapback-trash"];
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::WalkBuilder;
 use notify::{Config as NotifyConfig, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -33,13 +37,23 @@ pub fn normalize_rel_path(path: &Path) -> Option<String> {
     }
 }
 
-/// True when a relative path must never be tracked (hidden files, hard-ignored dirs).
-pub fn is_ignored_rel_path(rel_path: &str) -> bool {
+/// True when a relative path must never be tracked under the given hidden
+/// policy. By default hidden files/folders are skipped; with `include_hidden`
+/// dot-prefixed paths (e.g. `.git`, `.github`, `.vscode`) are allowed except
+/// Snapback's own internal folders. Non-hidden hard-ignored build dirs stay
+/// excluded in both modes.
+pub fn is_ignored_rel_path_with(rel_path: &str, include_hidden: bool) -> bool {
     for segment in rel_path.split(['/', '\\']) {
         if segment.is_empty() {
             continue;
         }
+        if ALWAYS_IGNORED_DIRS.contains(&segment) {
+            return true;
+        }
         if segment.starts_with('.') {
+            if include_hidden {
+                continue;
+            }
             return true;
         }
         if HARD_IGNORED_DIRS.contains(&segment) {
@@ -47,6 +61,12 @@ pub fn is_ignored_rel_path(rel_path: &str) -> bool {
         }
     }
     false
+}
+
+/// True when a relative path must never be tracked (hidden files, hard-ignored
+/// dirs) with the default hidden-off policy.
+pub fn is_ignored_rel_path(rel_path: &str) -> bool {
+    is_ignored_rel_path_with(rel_path, false)
 }
 
 /// Smart burst debouncer: flush when quiet for `quiet_period` OR when `max_wait`
@@ -130,15 +150,26 @@ pub struct ScannedFile {
 /// Walk a project respecting hard ignores, `.gitignore` and size limits.
 ///
 /// Symlinks are never followed and are skipped entirely. Hidden files
-/// (including `.env`, `.git`) are skipped.
+/// (including `.env`, `.git`) are skipped by default.
 pub fn scan_project(root: &Path, config: &EngineConfig) -> Result<Vec<ScannedFile>, CoreError> {
+    scan_project_with(root, config, false)
+}
+
+/// Like [`scan_project`], optionally including hidden files/folders (e.g.
+/// `.git`, `.github`, `.vscode`) while still excluding Snapback's internal
+/// folders and non-hidden build dirs.
+pub fn scan_project_with(
+    root: &Path,
+    config: &EngineConfig,
+    include_hidden: bool,
+) -> Result<Vec<ScannedFile>, CoreError> {
     let root = root.to_path_buf();
     let filter_root = root.clone();
     let max_size = config.max_file_size_bytes;
 
     let mut builder = WalkBuilder::new(&root);
     builder
-        .hidden(true)
+        .hidden(!include_hidden)
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
@@ -150,10 +181,14 @@ pub fn scan_project(root: &Path, config: &EngineConfig) -> Result<Vec<ScannedFil
                 return true;
             }
             let name = entry.file_name().to_string_lossy();
-            if name.starts_with('.') {
+            if ALWAYS_IGNORED_DIRS.contains(&name.as_ref()) {
                 return false;
             }
-            if HARD_IGNORED_DIRS.contains(&name.as_ref()) {
+            if name.starts_with('.') {
+                if !include_hidden {
+                    return false;
+                }
+            } else if HARD_IGNORED_DIRS.contains(&name.as_ref()) {
                 return false;
             }
             // Never follow or track symlinks.
@@ -185,7 +220,7 @@ pub fn scan_project(root: &Path, config: &EngineConfig) -> Result<Vec<ScannedFil
         let Some(rel_path) = normalize_rel_path(rel) else {
             continue;
         };
-        if is_ignored_rel_path(&rel_path) {
+        if is_ignored_rel_path_with(&rel_path, include_hidden) {
             continue;
         }
         let meta = match entry.metadata() {
@@ -246,7 +281,14 @@ impl Drop for WatchHandle {
     }
 }
 
-/// Start watching `root` recursively.
+/// Options controlling what the recursive file watcher observes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WatchOptions {
+    /// Also watch hidden files/folders (`.git`, `.github`, `.vscode`, ...).
+    pub include_hidden: bool,
+}
+
+/// Start watching `root` recursively with the default (hidden ignored) policy.
 ///
 /// The watcher ignores hidden files/hard-ignored dirs and batches edit bursts
 /// with [`BurstDebouncer`], invoking `on_flush` with changed relative paths.
@@ -257,6 +299,28 @@ pub fn spawn_watcher(
     config: EngineConfig,
     paused: Arc<AtomicBool>,
     last_activity_ms: Arc<AtomicI64>,
+    on_flush: Arc<dyn Fn(Vec<String>) + Send + Sync>,
+    on_error: Arc<dyn Fn(String) + Send + Sync>,
+) -> Result<WatchHandle, CoreError> {
+    spawn_watcher_with_options(
+        root,
+        config,
+        paused,
+        last_activity_ms,
+        WatchOptions::default(),
+        on_flush,
+        on_error,
+    )
+}
+
+/// Start watching `root` recursively using explicit [`WatchOptions`].
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_watcher_with_options(
+    root: PathBuf,
+    config: EngineConfig,
+    paused: Arc<AtomicBool>,
+    last_activity_ms: Arc<AtomicI64>,
+    options: WatchOptions,
     on_flush: Arc<dyn Fn(Vec<String>) + Send + Sync>,
     on_error: Arc<dyn Fn(String) + Send + Sync>,
 ) -> Result<WatchHandle, CoreError> {
@@ -275,6 +339,7 @@ pub fn spawn_watcher(
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = stop.clone();
+    let include_hidden = options.include_hidden;
     let max_file_size = config.max_file_size_bytes;
     let quiet_period = config.quiet_period();
     let max_wait = config.max_wait();
@@ -317,7 +382,7 @@ pub fn spawn_watcher(
                             let Some(rel_path) = normalize_rel_path(rel) else {
                                 continue;
                             };
-                            if is_ignored_rel_path(&rel_path)
+                            if is_ignored_rel_path_with(&rel_path, include_hidden)
                                 || is_gitignored(&gitignore, path, &root_for_thread)
                             {
                                 continue;
@@ -441,5 +506,56 @@ mod tests {
         assert!(is_ignored_rel_path("src/.cache/x"));
         assert!(!is_ignored_rel_path("src/main.tsx"));
         assert!(!is_ignored_rel_path("api/routes/users.rs"));
+    }
+
+    #[test]
+    fn hidden_opt_in_allows_dot_paths_but_keeps_internal_and_build_ignores() {
+        assert!(is_ignored_rel_path_with(".git/config", false));
+        assert!(!is_ignored_rel_path_with(".git/config", true));
+        assert!(!is_ignored_rel_path_with(".github/workflows/ci.yml", true));
+        assert!(!is_ignored_rel_path_with(".vscode/settings.json", true));
+        assert!(is_ignored_rel_path_with(".snapback/blob", true));
+        assert!(is_ignored_rel_path_with("sub/.snapback-trash/x", true));
+        assert!(is_ignored_rel_path_with("node_modules/react/index.js", true));
+        assert!(is_ignored_rel_path_with("target/debug/app", true));
+        assert!(is_ignored_rel_path_with("dist/bundle.js", true));
+        assert!(!is_ignored_rel_path_with("src/main.tsx", true));
+    }
+
+    #[test]
+    fn scan_project_includes_hidden_only_when_enabled() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join(".github/workflows")).unwrap();
+        std::fs::create_dir_all(root.join(".snapback")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(root.join(".env"), "SECRET=1").unwrap();
+        std::fs::write(root.join(".github/workflows/ci.yml"), "name: ci").unwrap();
+        std::fs::write(root.join(".snapback/internal"), "x").unwrap();
+        std::fs::write(root.join("node_modules/pkg/index.js"), "x").unwrap();
+        let config = EngineConfig::default();
+
+        let default_paths: Vec<String> = scan_project(root, &config)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.rel_path)
+            .collect();
+        assert_eq!(default_paths, vec!["src/main.rs".to_string()]);
+
+        let hidden_paths: Vec<String> = scan_project_with(root, &config, true)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.rel_path)
+            .collect();
+        assert_eq!(
+            hidden_paths,
+            vec![
+                ".env".to_string(),
+                ".github/workflows/ci.yml".to_string(),
+                "src/main.rs".to_string()
+            ]
+        );
     }
 }

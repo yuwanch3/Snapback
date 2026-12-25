@@ -28,8 +28,48 @@ export interface Snapshot {
   changed_count: number;
   is_safety_backup: boolean;
   pinned: boolean;
+  git_branch: string | null;
+  git_head: string | null;
+  deleted_at: number | null;
   files: SnapshotFileEntry[];
   changes: FileChange[];
+}
+
+export type BranchEventKind = "created" | "switched" | "deleted" | "detached";
+
+export interface GitBranch {
+  name: string;
+  is_current: boolean;
+  head: string | null;
+}
+
+export interface GitStatus {
+  is_repo: boolean;
+  repo_root: string | null;
+  can_manage: boolean;
+  current_branch: string | null;
+  head: string | null;
+  detached: boolean;
+  dirty: boolean;
+  branches: GitBranch[];
+}
+
+export interface BranchEvent {
+  id: number;
+  project_id: string;
+  run_id: string | null;
+  created_at: number;
+  kind: BranchEventKind;
+  branch: string;
+  previous_branch: string | null;
+  source: string;
+  summary: string;
+}
+
+export interface SnapshotPurgeResult {
+  snapshot_id: number;
+  blobs_deleted: number;
+  bytes_reclaimed: number;
 }
 
 export interface RunInfo {
@@ -55,6 +95,8 @@ export interface ProjectInfo {
   snapshot_count: number;
   active_runs: number;
   latest_summary: string | null;
+  deleted_at: number | null;
+  watch_hidden: boolean;
 }
 
 export interface ConflictFile {
@@ -83,7 +125,14 @@ export type RestoreScope =
 export type RestoreReply =
   | { status: "ok"; result: RestoreResult }
   | { status: "conflict"; conflicts: ConflictFile[] }
-  | { status: "active_edit_warning"; last_activity_ms: number };
+  | { status: "active_edit_warning"; last_activity_ms: number }
+  | {
+      status: "branch_mismatch";
+      current_branch: string | null;
+      snapshot_branch: string;
+      can_switch: boolean;
+      message: string;
+    };
 
 export interface Bootstrap {
   version: string;
@@ -99,10 +148,17 @@ export interface DaemonEvent {
     | "run_started"
     | "run_ended"
     | "restore_completed"
+    | "branch_event_created"
+    | "branch_status_changed"
+    | "snapshot_removed"
     | "watcher_error"
     | "projects_changed";
   root_path?: string;
   snapshot?: Snapshot;
+  snapshot_id?: number;
+  permanent?: boolean;
+  branch_event?: BranchEvent;
+  status?: GitStatus;
   run?: RunInfo;
   result?: RestoreResult;
   message?: string;
@@ -148,4 +204,8 @@ export interface RestoreRequest {
   ignoreActive: boolean;
   /** Optional file filter applied to `undo_run`. */
   filterRelPaths?: string[] | null;
+  /** Explicitly switch Git to the snapshot branch before restoring. */
+  switchBranch?: boolean;
+  /** Proceed file-only even when the snapshot branch differs. */
+  ignoreBranchMismatch?: boolean;
 }

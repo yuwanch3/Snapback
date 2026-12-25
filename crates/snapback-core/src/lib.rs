@@ -14,6 +14,7 @@ pub mod config;
 pub mod db;
 pub mod engine;
 pub mod gc;
+pub mod git;
 pub mod restore;
 pub mod storage;
 pub mod summary;
@@ -23,7 +24,7 @@ pub use config::{resolve_data_dir, EngineConfig, HARD_IGNORED_DIRS};
 pub use engine::{
     canonical_project_root, diff_manifests, normalize_client_rel_path, root_key, safe_join, Engine,
 };
-pub use restore::RestoreOutcome;
+pub use restore::{BranchMismatchInfo, RestoreOutcome};
 pub use storage::BlobStore;
 
 /// Errors produced by the Snapback core engine.

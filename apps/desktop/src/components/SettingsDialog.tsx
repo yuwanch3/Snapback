@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { GcResult } from "../types";
+import type { GcResult, ProjectInfo } from "../types";
 import { useT, type Lang } from "../i18n";
 import type { ThemePref } from "../hooks/useTheme";
 import { errorText, formatBytes } from "../format";
@@ -53,6 +53,8 @@ export function SettingsDialog({
   onLangChange,
   onClose,
   onAutostartChange,
+  activeProject,
+  onWatchHiddenChange,
   onOpenDataDir,
   onGc,
 }: {
@@ -64,11 +66,14 @@ export function SettingsDialog({
   onLangChange: (lang: Lang) => void;
   onClose: () => void;
   onAutostartChange: (enabled: boolean) => Promise<void>;
+  activeProject: ProjectInfo | null;
+  onWatchHiddenChange: (enabled: boolean) => Promise<void>;
   onOpenDataDir: () => void;
   onGc: () => Promise<GcResult>;
 }) {
   const t = useT();
   const [autoBusy, setAutoBusy] = useState(false);
+  const [hiddenBusy, setHiddenBusy] = useState(false);
   const [gcBusy, setGcBusy] = useState(false);
   const [gcDone, setGcDone] = useState<string | null>(null);
   const [gcError, setGcError] = useState<string | null>(null);
@@ -79,6 +84,15 @@ export function SettingsDialog({
       await onAutostartChange(next);
     } finally {
       setAutoBusy(false);
+    }
+  };
+
+  const toggleHidden = async (next: boolean) => {
+    setHiddenBusy(true);
+    try {
+      await onWatchHiddenChange(next);
+    } finally {
+      setHiddenBusy(false);
     }
   };
 
@@ -141,6 +155,23 @@ export function SettingsDialog({
           onChange={(event) => void toggleAutostart(event.target.checked)}
         />
       </label>
+
+      {activeProject && (
+        <label className="flex cursor-pointer items-center justify-between gap-4 border-b border-line py-3.5">
+          <span className="min-w-0">
+            <b className="font-semibold">{t.hiddenWatch}</b>
+            <br />
+            <span className="text-muted">{t.hiddenWatchSub}</span>
+          </span>
+          <input
+            type="checkbox"
+            className="m-0 h-[18px] w-[18px] flex-none"
+            checked={Boolean(activeProject.watch_hidden)}
+            disabled={hiddenBusy}
+            onChange={(event) => void toggleHidden(event.target.checked)}
+          />
+        </label>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line py-3.5">
         <span className="min-w-0 flex-[1_1_220px]">

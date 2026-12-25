@@ -1,31 +1,54 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ProjectInfo } from "../types";
+import type { GitStatus, ProjectInfo } from "../types";
 import { useT } from "../i18n";
-import { IconCheck, IconChevronDown, IconFolder, IconPlus, Logo } from "./icons";
+import { shortHead } from "../format";
+import {
+  IconBranch,
+  IconCheck,
+  IconChevronDown,
+  IconFolder,
+  IconPlus,
+  IconRefresh,
+  Logo,
+} from "./icons";
 import { Button, Spinner, cx } from "./ui";
 
 export function Toolbar({
   projects,
+  removedProjects,
   activeProject,
+  branchStatus,
   busy,
   onChooseProject,
   onPickFolder,
   onStopWatching,
   onResumeWatch,
+  onRefreshWatch,
+  onToggleWatchHidden,
   onCheckpoint,
+  onOpenBranches,
   onOpenMcp,
   onOpenSettings,
+  onRemoveProject,
+  onRestoreProject,
 }: {
   projects: ProjectInfo[];
+  removedProjects: ProjectInfo[];
   activeProject: ProjectInfo | null;
+  branchStatus: GitStatus | null;
   busy: string | null;
   onChooseProject: (id: string) => void;
   onPickFolder: () => void;
   onStopWatching: () => void;
   onResumeWatch: () => void;
+  onRefreshWatch: () => void;
+  onToggleWatchHidden: (enabled: boolean) => void;
   onCheckpoint: () => void;
+  onOpenBranches: () => void;
   onOpenMcp: () => void;
   onOpenSettings: () => void;
+  onRemoveProject: () => void;
+  onRestoreProject: (project: ProjectInfo) => void;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -72,9 +95,11 @@ export function Toolbar({
   const onMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const menu = menuRef.current;
     if (!menu) return;
-    const items = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')).filter(
-      (el) => !el.hasAttribute("disabled"),
-    );
+    const items = Array.from(
+      menu.querySelectorAll<HTMLElement>(
+        '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]',
+      ),
+    ).filter((el) => !el.hasAttribute("disabled"));
     if (items.length === 0) return;
     const index = items.indexOf(document.activeElement as HTMLElement);
     if (event.key === "ArrowDown") {
@@ -99,7 +124,7 @@ export function Toolbar({
   };
 
   const watched = Boolean(activeProject?.watched);
-  const watchBusy = busy === "watch";
+  const watchBusy = busy === "watch" || busy === "watch-refresh" || busy === "watch-hidden";
 
   return (
     <header className="flex h-14 flex-none items-stretch border-b border-line bg-panel">
@@ -177,21 +202,115 @@ export function Toolbar({
               <span>{t.addFolder}</span>
             </button>
             {activeProject && (
-              <button
-                type="button"
-                role="menuitem"
-                disabled={!watched || watchBusy}
-                onClick={() => {
-                  closeMenu(true);
-                  onStopWatching();
-                }}
-                className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-sel focus-visible:outline-offset-[-2px] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <span className="flex h-4 w-4 flex-none items-center justify-center" aria-hidden="true">
-                  <span className="h-2.5 w-2.5 rounded-[2px] bg-line2" />
-                </span>
-                <span>{t.stopWatching}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!watched || watchBusy}
+                  onClick={() => {
+                    closeMenu(true);
+                    onStopWatching();
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-sel focus-visible:outline-offset-[-2px] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <span className="flex h-4 w-4 flex-none items-center justify-center" aria-hidden="true">
+                    <span className="h-2.5 w-2.5 rounded-[2px] bg-line2" />
+                  </span>
+                  <span>{t.stopWatching}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={busy !== null}
+                  title={t.refreshWatchTitle}
+                  onClick={() => {
+                    closeMenu(true);
+                    onRefreshWatch();
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-sel focus-visible:outline-offset-[-2px] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <IconRefresh className="h-4 w-4 flex-none text-muted" />
+                  <span>{t.refreshWatch}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={Boolean(activeProject.watch_hidden)}
+                  aria-label={t.watchHidden}
+                  title={t.watchHiddenTitle}
+                  disabled={busy !== null}
+                  onClick={() => {
+                    closeMenu(true);
+                    onToggleWatchHidden(!activeProject.watch_hidden);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-sel focus-visible:outline-offset-[-2px] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <span
+                    className="flex h-4 w-4 flex-none items-center justify-center"
+                    aria-hidden="true"
+                  >
+                    {activeProject.watch_hidden && (
+                      <IconCheck className="h-3.5 w-3.5 text-accent-text" />
+                    )}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{t.watchHidden}</span>
+                  {activeProject.watch_hidden && (
+                    <span className="sr-only">{t.watchHiddenOnMark}</span>
+                  )}
+                </button>
+                <div className="my-1 border-t border-line" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={busy !== null}
+                  onClick={() => {
+                    closeMenu(true);
+                    onRemoveProject();
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-del hover:bg-del-bg focus-visible:outline-offset-[-2px] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <span className="flex h-4 w-4 flex-none items-center justify-center" aria-hidden="true">
+                    <span className="h-2.5 w-2.5 rounded-[2px] bg-current" />
+                  </span>
+                  <span>{t.projectRemoveMenu}</span>
+                </button>
+              </>
+            )}
+            {removedProjects.length > 0 && (
+              <>
+                <div className="my-1 border-t border-line" role="separator" />
+                <div className="px-3 pb-1 pt-1.5 text-2xs font-semibold uppercase tracking-wide text-muted">
+                  {t.projectRemovedSection}
+                </div>
+                {removedProjects.map((project) => {
+                  const restoring = busy === `project-restore:${project.id}`;
+                  return (
+                    <button
+                      key={project.id}
+                      type="button"
+                      role="menuitem"
+                      disabled={busy !== null}
+                      title={t.projectRestoreTitle(project.name)}
+                      onClick={() => {
+                        closeMenu(true);
+                        onRestoreProject(project);
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-sel focus-visible:outline-offset-[-2px] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="truncate font-semibold leading-[18px]">{project.name}</span>
+                        <span className="truncate text-2xs leading-4 text-muted">
+                          {project.root_path}
+                        </span>
+                      </span>
+                      <span className="flex flex-none items-center gap-1.5 text-2xs font-semibold text-accent-text">
+                        {restoring && <Spinner className="h-3 w-3" />}
+                        {restoring ? t.projectRestoring : t.projectRestore}
+                      </span>
+                    </button>
+                  );
+                })}
+              </>
             )}
           </div>
         )}
@@ -218,6 +337,35 @@ export function Toolbar({
           )}
           {watched ? t.watching : t.paused}
         </button>
+        <button
+          type="button"
+          onClick={onRefreshWatch}
+          disabled={!activeProject || busy !== null}
+          title={t.refreshWatchTitle}
+          aria-label={t.refreshWatch}
+          className="inline-flex h-8 w-8 flex-none items-center justify-center rounded-md border border-line bg-bg text-fg hover:bg-panel disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {busy === "watch-refresh" ? (
+            <Spinner className="h-3 w-3" />
+          ) : (
+            <IconRefresh className="h-3.5 w-3.5" />
+          )}
+        </button>
+        {activeProject && branchStatus?.is_repo && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={onOpenBranches}
+            title={t.branchButtonTitle}
+          >
+            <IconBranch className="h-3.5 w-3.5 flex-none" />
+            <span className="max-w-[160px] truncate font-mono">
+              {branchStatus.detached
+                ? t.branchDetachedShort(shortHead(branchStatus.head))
+                : (branchStatus.current_branch ?? t.branch)}
+            </span>
+          </Button>
+        )}
         <span className="flex-1" />
         <Button
           variant="secondary"

@@ -8,8 +8,10 @@ import {
 } from "../format";
 import type {
   Bootstrap,
+  BranchEvent,
   ConflictFile,
   GcResult,
+  GitStatus,
   ProjectInfo,
   RestoreResult,
   RestoreScope,
@@ -20,7 +22,7 @@ import type { Lang, T } from "../i18n";
 import { useToasts } from "./useToasts";
 
 export type DetailTab = "files" | "runs";
-export type HistoryFilter = "all" | "saved";
+export type HistoryFilter = "all" | "saved" | "trash";
 
 export interface PendingRestore {
   args: RestoreArgs;
@@ -35,6 +37,14 @@ export interface ConflictState {
 
 export interface ActiveWarnState {
   lastActivityMs: number;
+  pending: PendingRestore;
+}
+
+export interface BranchMismatchState {
+  currentBranch: string | null;
+  snapshotBranch: string;
+  canSwitch: boolean;
+  message: string;
   pending: PendingRestore;
 }
 
@@ -75,8 +85,12 @@ export function useSnapback(t: T, lang: Lang) {
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
+  const [trashedSnapshots, setTrashedSnapshots] = useState<Snapshot[]>([]);
   const [runs, setRuns] = useState<RunInfo[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedTrashId, setSelectedTrashId] = useState<number | null>(null);
+  const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
+  const [branchEvents, setBranchEvents] = useState<BranchEvent[]>([]);
   const [filter, setFilter] = useState<HistoryFilter>("all");
   const [detailTab, setDetailTab] = useState<DetailTab>("files");
   const [loading, setLoading] = useState(false);
@@ -85,13 +99,19 @@ export function useSnapback(t: T, lang: Lang) {
   const [dragging, setDragging] = useState(false);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [activeWarn, setActiveWarn] = useState<ActiveWarnState | null>(null);
+  const [branchMismatch, setBranchMismatch] = useState<BranchMismatchState | null>(null);
   const [result, setResult] = useState<RestoreResult | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
+  const [branchDialogOpen, setBranchDialogOpen] = useState(false);
+  const [projectRemoveOpen, setProjectRemoveOpen] = useState(false);
+  const [removedProjects, setRemovedProjects] = useState<ProjectInfo[]>([]);
+  const [purgeTarget, setPurgeTarget] = useState<Snapshot | null>(null);
   const [renameTarget, setRenameTarget] = useState<Snapshot | null>(null);
 
   const snapshotsRef = useRef<Snapshot[]>([]);
   const selectedIdRef = useRef<number | null>(null);
+  const selectedTrashIdRef = useRef<number | null>(null);
   const activeRootRef = useRef<string | null>(null);
   const projectIdRef = useRef<string | null>(null);
   const busyRef = useRef<string | null>(null);
@@ -157,31 +177,55 @@ export function useSnapback(t: T, lang: Lang) {
     setSelectedId(next);
   }, []);
 
+  /** Replace the trash list, keeping a valid selection when possible. */
+  const applyTrashed = useCallback((snaps: Snapshot[], mode: "latest" | "keep") => {
+    const prev = selectedTrashIdRef.current;
+    let next: number | null;
+    if (snaps.length === 0) next = null;
+    else if (mode === "keep" && prev != null && snaps.some((snap) => snap.id === prev)) {
+      next = prev;
+    } else next = snaps[0]?.id ?? null;
+    selectedTrashIdRef.current = next;
+    setTrashedSnapshots(snaps);
+    setSelectedTrashId(next);
+  }, []);
+
+  const applyProjectLists = useCallback((all: ProjectInfo[]) => {
+    setProjects(all.filter((project) => !project.deleted_at));
+    setRemovedProjects(all.filter((project) => Boolean(project.deleted_at)));
+  }, []);
+
   const refreshProjectsQuiet = useCallback(async () => {
     try {
-      setProjects(await api.listProjects());
+      applyProjectLists(await api.listProjects(true));
     } catch {
       // Daemon may be restarting; the next event or tick retries.
     }
-  }, []);
+  }, [applyProjectLists]);
 
   const refreshActive = useCallback(
     async (mode: "latest" | "keep" = "keep", quiet = true) => {
       const root = activeRootRef.current;
       if (!root) return;
       try {
-        const [snaps, runList] = await Promise.all([
+        const [snaps, runList, trashList, status, events] = await Promise.all([
           api.listSnapshots(root, 0),
           api.listRuns(root),
+          api.listTrashedSnapshots(root).catch(() => []),
+          api.listBranches(root).catch(() => null),
+          api.listBranchEvents(root).catch(() => []),
         ]);
         if (activeRootRef.current !== root) return;
         applySnapshots(snaps, mode);
+        applyTrashed(trashList, "keep");
         setRuns(runList);
+        setGitStatus(status);
+        setBranchEvents(events);
       } catch (err) {
         if (!quiet) pushError(tRef.current.toastHistoryLoadFailed, err);
       }
     },
-    [applySnapshots, pushError],
+    [applySnapshots, applyTrashed, pushError],
   );
 
   const chooseProject = useCallback((id: string | null) => {
@@ -195,10 +239,14 @@ export function useSnapback(t: T, lang: Lang) {
     let alive = true;
     (async () => {
       try {
-        const data = await api.bootstrap();
+        const [data, all] = await Promise.all([
+          api.bootstrap(),
+          api.listProjects(true).catch(() => []),
+        ]);
         if (!alive) return;
         setBoot(data);
         setProjects(data.projects);
+        setRemovedProjects(all.filter((project) => Boolean(project.deleted_at)));
         const stored = readStoredProject();
         const preferred = data.projects.find((p) => p.id === stored) ?? data.projects[0];
         if (preferred) {
@@ -214,14 +262,23 @@ export function useSnapback(t: T, lang: Lang) {
     };
   }, []);
 
-  // Load snapshots + runs whenever the active project root changes.
+  // Load snapshots + runs + trash + Git status whenever the active project root changes.
   useEffect(() => {
     setDetailTab("files");
     setFilter("all");
     setConflict(null);
     setActiveWarn(null);
+    setBranchMismatch(null);
     setResult(null);
     setRenameTarget(null);
+    setBranchDialogOpen(false);
+    setProjectRemoveOpen(false);
+    setPurgeTarget(null);
+    setGitStatus(null);
+    setBranchEvents([]);
+    selectedTrashIdRef.current = null;
+    setSelectedTrashId(null);
+    setTrashedSnapshots([]);
 
     if (!activeRoot) {
       snapshotsRef.current = [];
@@ -242,13 +299,19 @@ export function useSnapback(t: T, lang: Lang) {
     setLoading(true);
     (async () => {
       try {
-        const [snaps, runList] = await Promise.all([
+        const [snaps, runList, trashList, status, events] = await Promise.all([
           api.listSnapshots(activeRoot, 0),
           api.listRuns(activeRoot),
+          api.listTrashedSnapshots(activeRoot).catch(() => []),
+          api.listBranches(activeRoot).catch(() => null),
+          api.listBranchEvents(activeRoot).catch(() => []),
         ]);
         if (cancelled) return;
         applySnapshots(snaps, "latest");
+        applyTrashed(trashList, "keep");
         setRuns(runList);
+        setGitStatus(status);
+        setBranchEvents(events);
       } catch (err) {
         if (!cancelled) pushError(tRef.current.toastHistoryLoadFailed, err);
       } finally {
@@ -258,7 +321,7 @@ export function useSnapback(t: T, lang: Lang) {
     return () => {
       cancelled = true;
     };
-  }, [activeRoot, applySnapshots, pushError]);
+  }, [activeRoot, applySnapshots, applyTrashed, pushError]);
 
   const addProjectByPath = useCallback(
     async (path: string) => {
@@ -267,8 +330,7 @@ export function useSnapback(t: T, lang: Lang) {
       if (!startBusy("add")) return;
       try {
         const info = await api.watchProject(trimmed);
-        const list = await api.listProjects();
-        setProjects(list);
+        applyProjectLists(await api.listProjects(true));
         const tt = tRef.current;
         if (projectIdRef.current === info.id) {
           // Re-adding the already active project: just refresh its history.
@@ -285,7 +347,7 @@ export function useSnapback(t: T, lang: Lang) {
         endBusy();
       }
     },
-    [chooseProject, endBusy, pushError, pushToastRaw, refreshActive, startBusy],
+    [applyProjectLists, chooseProject, endBusy, pushError, pushToastRaw, refreshActive, startBusy],
   );
 
   const pickFolder = useCallback(async () => {
@@ -347,9 +409,12 @@ export function useSnapback(t: T, lang: Lang) {
       switch (event.event) {
         case "snapshot_created":
         case "snapshot_updated":
+        case "snapshot_removed":
         case "run_started":
         case "run_ended":
         case "restore_completed":
+        case "branch_event_created":
+        case "branch_status_changed":
           void refreshActive("keep", true);
           void refreshProjectsQuiet();
           break;
@@ -399,8 +464,14 @@ export function useSnapback(t: T, lang: Lang) {
     setSelectedId(id);
   }, []);
 
-  // Keep the selection valid when the "Disimpan" filter hides it or a snapshot disappears.
+  const selectTrashSnapshot = useCallback((id: number) => {
+    selectedTrashIdRef.current = id;
+    setSelectedTrashId(id);
+  }, []);
+
+  // Keep the timeline selection valid when the "Disimpan" filter hides it or a snapshot disappears.
   useEffect(() => {
+    if (filter === "trash") return;
     const pool = filter === "saved" ? snapshots.filter(isSnapshotSaved) : snapshots;
     if (pool.length === 0) {
       if (selectedId !== null) {
@@ -414,6 +485,27 @@ export function useSnapback(t: T, lang: Lang) {
     selectedIdRef.current = next;
     setSelectedId(next);
   }, [filter, snapshots, selectedId]);
+
+  // Keep the trash selection valid while the Trash tab is open.
+  useEffect(() => {
+    if (filter !== "trash") return;
+    if (trashedSnapshots.length === 0) {
+      if (selectedTrashId !== null) {
+        selectedTrashIdRef.current = null;
+        setSelectedTrashId(null);
+      }
+      return;
+    }
+    if (
+      selectedTrashId !== null &&
+      trashedSnapshots.some((snapshot) => snapshot.id === selectedTrashId)
+    ) {
+      return;
+    }
+    const next = trashedSnapshots[0].id;
+    selectedTrashIdRef.current = next;
+    setSelectedTrashId(next);
+  }, [filter, trashedSnapshots, selectedTrashId]);
 
   const resumeWatch = useCallback(async () => {
     const project = activeProjectRef.current;
@@ -444,6 +536,47 @@ export function useSnapback(t: T, lang: Lang) {
       endBusy();
     }
   }, [endBusy, pushError, pushToastRaw, refreshActive, refreshProjectsQuiet, startBusy]);
+
+  // Refresh watching: restart the watcher, capture any missed edits, and
+  // refresh branch state from the daemon.
+  const refreshWatching = useCallback(async () => {
+    const project = activeProjectRef.current;
+    if (!project || !startBusy("watch-refresh")) return;
+    try {
+      await api.refreshWatch(project.root_path);
+      pushToastRaw("success", tRef.current.toastWatchRefreshed(project.name));
+      await refreshProjectsQuiet();
+      await refreshActive("keep", true);
+    } catch (err) {
+      pushError(tRef.current.toastRefreshWatchFailed, err);
+    } finally {
+      endBusy();
+    }
+  }, [endBusy, pushError, pushToastRaw, refreshActive, refreshProjectsQuiet, startBusy]);
+
+  // Opt in/out of watching hidden files/folders (default off).
+  const toggleWatchHidden = useCallback(
+    async (enabled?: boolean) => {
+      const project = activeProjectRef.current;
+      if (!project || !startBusy("watch-hidden")) return;
+      const next = enabled ?? !project.watch_hidden;
+      try {
+        await api.setWatchHidden(project.root_path, next);
+        pushToastRaw(
+          "success",
+          next
+            ? tRef.current.toastHiddenWatchOn(project.name)
+            : tRef.current.toastHiddenWatchOff(project.name),
+        );
+        await refreshProjectsQuiet();
+      } catch (err) {
+        pushError(tRef.current.toastHiddenWatchFailed, err);
+      } finally {
+        endBusy();
+      }
+    },
+    [endBusy, pushError, pushToastRaw, refreshProjectsQuiet, startBusy],
+  );
 
   const handleCheckpoint = useCallback(async () => {
     const root = activeRootRef.current;
@@ -516,16 +649,29 @@ export function useSnapback(t: T, lang: Lang) {
         if (reply.status === "ok") {
           setConflict(null);
           setActiveWarn(null);
+          setBranchMismatch(null);
           setResult(reply.result);
           setNowMs(Date.now());
           pushToastRaw("success", tRef.current.toastRestoreDone);
           await Promise.all([refreshActive("latest", true), refreshProjectsQuiet()]);
         } else if (reply.status === "conflict") {
+          setBranchMismatch(null);
           setActiveWarn(null);
           setConflict({ conflicts: reply.conflicts, pending });
-        } else {
+        } else if (reply.status === "active_edit_warning") {
+          setBranchMismatch(null);
           setConflict(null);
           setActiveWarn({ lastActivityMs: reply.last_activity_ms, pending });
+        } else {
+          setConflict(null);
+          setActiveWarn(null);
+          setBranchMismatch({
+            currentBranch: reply.current_branch,
+            snapshotBranch: reply.snapshot_branch,
+            canSwitch: reply.can_switch,
+            message: reply.message,
+            pending,
+          });
         }
       } catch (err) {
         pushError(tRef.current.toastRestoreFailed, err);
@@ -613,6 +759,218 @@ export function useSnapback(t: T, lang: Lang) {
     });
   }, [activeWarn, executeRestore]);
 
+  const cancelBranchMismatch = useCallback(() => {
+    if (busyRef.current === "restore") return;
+    setBranchMismatch(null);
+  }, []);
+
+  const continueBranchFileOnly = useCallback(() => {
+    if (!branchMismatch) return;
+    const pending = branchMismatch.pending;
+    void executeRestore({
+      ...pending,
+      args: { ...pending.args, ignoreBranchMismatch: true, switchBranch: false },
+    });
+  }, [branchMismatch, executeRestore]);
+
+  const continueBranchSwitch = useCallback(() => {
+    if (!branchMismatch) return;
+    const pending = branchMismatch.pending;
+    void executeRestore({
+      ...pending,
+      args: { ...pending.args, ignoreBranchMismatch: false, switchBranch: true },
+    });
+  }, [branchMismatch, executeRestore]);
+
+  const handleTrashSnapshot = useCallback(
+    async (snapshot: Snapshot) => {
+      const root = activeRootRef.current;
+      if (!root || !startBusy("trash")) return;
+      try {
+        await api.trashSnapshot(root, snapshot.id);
+        pushToastRaw("success", tRef.current.toastSnapshotTrashed(snapshot.id));
+        setNowMs(Date.now());
+        await Promise.all([refreshActive("keep", true), refreshProjectsQuiet()]);
+      } catch (err) {
+        pushError(tRef.current.toastSnapshotTrashFailed, err);
+      } finally {
+        endBusy();
+      }
+    },
+    [endBusy, pushError, pushToastRaw, refreshActive, refreshProjectsQuiet, startBusy],
+  );
+
+  const handleRestoreTrashedSnapshot = useCallback(
+    async (snapshot: Snapshot) => {
+      const root = activeRootRef.current;
+      if (!root || !startBusy("trash-restore")) return;
+      try {
+        await api.restoreTrashedSnapshot(root, snapshot.id);
+        pushToastRaw("success", tRef.current.toastTrashRestored(snapshot.id));
+        await Promise.all([refreshActive("keep", true), refreshProjectsQuiet()]);
+      } catch (err) {
+        pushError(tRef.current.toastTrashRestoreFailed, err);
+      } finally {
+        endBusy();
+      }
+    },
+    [endBusy, pushError, pushToastRaw, refreshActive, refreshProjectsQuiet, startBusy],
+  );
+
+  const requestPurgeSnapshot = useCallback((snapshot: Snapshot) => {
+    setPurgeTarget(snapshot);
+  }, []);
+
+  const cancelPurgeSnapshot = useCallback(() => {
+    if (busyRef.current === "trash-purge") return;
+    setPurgeTarget(null);
+  }, []);
+
+  const confirmPurgeSnapshot = useCallback(async () => {
+    const target = purgeTarget;
+    const root = activeRootRef.current;
+    if (!target || !root || !startBusy("trash-purge")) return;
+    try {
+      const result = await api.purgeSnapshot(root, target.id);
+      setPurgeTarget(null);
+      pushToastRaw(
+        "success",
+        tRef.current.toastSnapshotPurged(target.id, result.blobs_deleted),
+      );
+      await Promise.all([refreshActive("keep", true), refreshProjectsQuiet()]);
+    } catch (err) {
+      pushError(tRef.current.toastSnapshotPurgeFailed, err);
+    } finally {
+      endBusy();
+    }
+  }, [
+    endBusy,
+    purgeTarget,
+    pushError,
+    pushToastRaw,
+    refreshActive,
+    refreshProjectsQuiet,
+    startBusy,
+  ]);
+
+  const openBranches = useCallback(() => setBranchDialogOpen(true), []);
+  const closeBranches = useCallback(() => {
+    if (busyRef.current === "branch") return;
+    setBranchDialogOpen(false);
+  }, []);
+
+  const handleCreateBranch = useCallback(
+    async (name: string, switchTo: boolean): Promise<string | null> => {
+      const root = activeRootRef.current;
+      if (!root || !startBusy("branch")) return null;
+      const clean = name.trim();
+      try {
+        await api.createBranch(root, clean, switchTo);
+        pushToastRaw(
+          "success",
+          switchTo
+            ? tRef.current.toastBranchCreatedSwitched(clean)
+            : tRef.current.toastBranchCreated(clean),
+        );
+        await Promise.all([refreshActive("keep", true), refreshProjectsQuiet()]);
+        return null;
+      } catch (err) {
+        return errorText(err);
+      } finally {
+        endBusy();
+      }
+    },
+    [endBusy, pushToastRaw, refreshActive, refreshProjectsQuiet, startBusy],
+  );
+
+  const handleSwitchBranch = useCallback(
+    async (name: string): Promise<string | null> => {
+      const root = activeRootRef.current;
+      if (!root || !startBusy("branch")) return null;
+      try {
+        await api.switchBranch(root, name);
+        pushToastRaw("success", tRef.current.toastBranchSwitched(name));
+        await Promise.all([refreshActive("keep", true), refreshProjectsQuiet()]);
+        return null;
+      } catch (err) {
+        return errorText(err);
+      } finally {
+        endBusy();
+      }
+    },
+    [endBusy, pushToastRaw, refreshActive, refreshProjectsQuiet, startBusy],
+  );
+
+  const handleDeleteBranch = useCallback(
+    async (name: string): Promise<string | null> => {
+      const root = activeRootRef.current;
+      if (!root || !startBusy("branch")) return null;
+      try {
+        await api.deleteBranch(root, name);
+        pushToastRaw("success", tRef.current.toastBranchDeleted(name));
+        await Promise.all([refreshActive("keep", true), refreshProjectsQuiet()]);
+        return null;
+      } catch (err) {
+        return errorText(err);
+      } finally {
+        endBusy();
+      }
+    },
+    [endBusy, pushToastRaw, refreshActive, refreshProjectsQuiet, startBusy],
+  );
+
+  const openProjectRemove = useCallback(() => setProjectRemoveOpen(true), []);
+  const closeProjectRemove = useCallback(() => {
+    if (busyRef.current === "project-remove") return;
+    setProjectRemoveOpen(false);
+  }, []);
+
+  const handleRemoveProject = useCallback(
+    async (permanent: boolean) => {
+      const project = activeProjectRef.current;
+      if (!project || !startBusy("project-remove")) return;
+      try {
+        await api.removeProject(project.root_path, permanent);
+        setProjectRemoveOpen(false);
+        pushToastRaw(
+          "success",
+          permanent
+            ? tRef.current.toastProjectRemovedPermanent(project.name)
+            : tRef.current.toastProjectRemoved(project.name),
+        );
+        const all = await api.listProjects(true);
+        applyProjectLists(all);
+        if (projectIdRef.current === project.id) {
+          const nextActive = all.find((item) => !item.deleted_at);
+          chooseProject(nextActive?.id ?? null);
+        }
+      } catch (err) {
+        pushError(tRef.current.toastProjectRemoveFailed, err);
+      } finally {
+        endBusy();
+      }
+    },
+    [applyProjectLists, chooseProject, endBusy, pushError, pushToastRaw, startBusy],
+  );
+
+  const handleRestoreProject = useCallback(
+    async (project: ProjectInfo) => {
+      if (!startBusy(`project-restore:${project.id}`)) return;
+      try {
+        const restored = await api.restoreProject(project.root_path);
+        pushToastRaw("success", tRef.current.toastProjectRestored(restored.name));
+        const all = await api.listProjects(true);
+        applyProjectLists(all);
+        if (!projectIdRef.current) chooseProject(restored.id);
+      } catch (err) {
+        pushError(tRef.current.toastProjectRestoreFailed, err);
+      } finally {
+        endBusy();
+      }
+    },
+    [applyProjectLists, chooseProject, endBusy, pushError, pushToastRaw, startBusy],
+  );
+
   const handleAutostartChange = useCallback(
     async (enabled: boolean): Promise<void> => {
       try {
@@ -677,17 +1035,30 @@ export function useSnapback(t: T, lang: Lang) {
     () => visibleSnapshots.find((snapshot) => snapshot.id === selectedId) ?? visibleSnapshots[0] ?? null,
     [visibleSnapshots, selectedId],
   );
+  const selectedTrashedSnapshot = useMemo(
+    () =>
+      trashedSnapshots.find((snapshot) => snapshot.id === selectedTrashId) ??
+      trashedSnapshots[0] ??
+      null,
+    [trashedSnapshots, selectedTrashId],
+  );
 
   return {
     boot,
     fatal,
     projects,
+    removedProjects,
     activeProject,
     activeRoot,
     snapshots,
     visibleSnapshots,
+    trashedSnapshots,
+    selectedTrashedSnapshot,
     savedCount,
+    gitStatus,
+    branchEvents,
     selectedId,
+    selectedTrashId,
     selectedSnapshot,
     runs,
     filter,
@@ -703,15 +1074,22 @@ export function useSnapback(t: T, lang: Lang) {
     dragging,
     conflict,
     activeWarn,
+    branchMismatch,
     result,
     settingsOpen,
     mcpOpen,
+    branchDialogOpen,
+    projectRemoveOpen,
+    purgeTarget,
     renameTarget,
     chooseProject,
     pickFolder,
     stopWatching,
     resumeWatch,
+    refreshWatching,
+    toggleWatchHidden,
     handleSelect,
+    selectTrashSnapshot,
     handleCheckpoint,
     handleTogglePinned,
     handleSaveLabel,
@@ -724,6 +1102,23 @@ export function useSnapback(t: T, lang: Lang) {
     continueActive,
     cancelConflict,
     cancelActiveWarn,
+    cancelBranchMismatch,
+    continueBranchFileOnly,
+    continueBranchSwitch,
+    handleTrashSnapshot,
+    handleRestoreTrashedSnapshot,
+    requestPurgeSnapshot,
+    cancelPurgeSnapshot,
+    confirmPurgeSnapshot,
+    openBranches,
+    closeBranches,
+    handleCreateBranch,
+    handleSwitchBranch,
+    handleDeleteBranch,
+    openProjectRemove,
+    closeProjectRemove,
+    handleRemoveProject,
+    handleRestoreProject,
     closeResult,
     openSettings,
     closeSettings,

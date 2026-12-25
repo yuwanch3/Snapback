@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tempfile::TempDir;
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -65,12 +65,47 @@ impl TestEnv {
             .current_dir(&self.project)
             .env("SNAPBACK_DATA_DIR", &self.data_dir)
             .env("SNAPBACK_IPC_NAME", &self.ipc_name)
+            .env("SNAPBACK_MCP_AUTO_ACTIVATE", "0")
+            .env_remove("SNAPBACK_PROJECT_PATH")
             .env_remove("RUST_LOG")
             .env_remove("SNAPBACK_DAEMON_BIN")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         McpClient::spawn(cmd)
+    }
+
+    fn spawn_mcp_with_auto(&self) -> McpClient {
+        let mut cmd = Command::new(snapback_bin());
+        cmd.arg("mcp")
+            .current_dir(&self.project)
+            .env("SNAPBACK_DATA_DIR", &self.data_dir)
+            .env("SNAPBACK_IPC_NAME", &self.ipc_name)
+            .env_remove("SNAPBACK_MCP_AUTO_ACTIVATE")
+            .env_remove("SNAPBACK_PROJECT_PATH")
+            .env_remove("RUST_LOG")
+            .env_remove("SNAPBACK_DAEMON_BIN")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        McpClient::spawn(cmd)
+    }
+
+    fn try_cli_json(&self, args: &[&str]) -> Option<Value> {
+        let output = Command::new(snapback_bin())
+            .args(args)
+            .current_dir(&self.project)
+            .env("SNAPBACK_DATA_DIR", &self.data_dir)
+            .env("SNAPBACK_IPC_NAME", &self.ipc_name)
+            .env_remove("RUST_LOG")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        serde_json::from_slice(&output.stdout).ok()
     }
 
     fn stop_daemon(&self) {
@@ -522,6 +557,70 @@ fn begin_run_end_run_and_undo_selected_run() {
     );
     assert!(bad.get("error").is_some(), "harus error JSON-RPC: {bad}");
     assert_eq!(bad["error"]["code"], -32000);
+
+    mcp.close();
+    env.stop_daemon();
+}
+
+#[test]
+fn mcp_auto_activates_daemon_and_watches_project() {
+    let env = TestEnv::new();
+    std::fs::write(
+        env.data_dir.join("config.json"),
+        r#"{"quiet_period_ms":150,"max_wait_ms":600}"#,
+    )
+    .unwrap();
+    env.write("src/main.rs", "fn main() {}\n");
+
+    let mut mcp = env.spawn_mcp_with_auto();
+    mcp.initialize();
+
+    // Connecting alone must start the daemon in the background and watch the
+    // MCP project working directory without any Snapback tool call.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut watched = false;
+    while Instant::now() < deadline {
+        if let Some(status) = env.try_cli_json(&["status", "--json"]) {
+            if let Some(projects) = status["projects"].as_array() {
+                watched = projects.iter().any(|project| {
+                    let root = project["root_path"].as_str().unwrap_or("");
+                    Path::new(root).file_name() == env.project.file_name()
+                        && project["watched"] == true
+                });
+            }
+        }
+        if watched {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(watched, "project harus otomatis watched setelah MCP terhubung");
+
+    // An edit made by the agent (without calling a Snapback tool) is captured.
+    env.write("src/main.rs", "fn main() { println!(\"halo\"); }\n");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut recorded = false;
+    while Instant::now() < deadline {
+        if let Some(listed) = env.try_cli_json(&["list", "--json"]) {
+            if let Some(snapshots) = listed.as_array() {
+                recorded = snapshots.iter().any(|snapshot| {
+                    snapshot["changes"]
+                        .as_array()
+                        .map(|changes| {
+                            changes
+                                .iter()
+                                .any(|change| change["rel_path"] == "src/main.rs")
+                        })
+                        .unwrap_or(false)
+                });
+            }
+        }
+        if recorded {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    assert!(recorded, "perubahan pertama agent harus tercatat otomatis");
 
     mcp.close();
     env.stop_daemon();

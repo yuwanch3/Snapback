@@ -10,21 +10,37 @@ Ada dua cara memasang:
    snapback mcp-config --client claude-desktop --install
    snapback mcp-config --install                      # pasang ke semua config yang terdeteksi
    ```
-   Helper ini membuat backup `*.snapback-backup-YYYYMMDD-HHMMSS` sebelum menulis, melakukan JSON merge tanpa menghapus konfigurasi lain, dan aman dijalankan berulang (tidak menggandakan entri).
+   Helper ini membuat backup `*.snapback-backup-YYYYMMDD-HHMMSS` sebelum menulis, melakukan merge tanpa menghapus konfigurasi lain (JSON/JSON5/TOML/YAML), dan aman dijalankan berulang (tidak menggandakan entri). Status entri: `akan ditambahkan`, `akan diperbarui` (entri Snapback ada tapi path binary berbeda), atau `sudah terpasang`.
+   Untuk keperluan uji, `SNAPBACK_MCP_CONFIG_ROOT` mengganti root pencarian config dan `SNAPBACK_MCP_COMMAND` mengganti command yang ditulis.
 2. **Manual:** salin contoh di bawah ini ke file konfigurasi AI client Anda. Ganti path absolut `snapback` sesuai lokasi binary di komputer Anda (mis. hasil `where snapback` di Windows atau `which snapback` di macOS/Linux).
 
-> Setelah mengubah config, tutup lalu buka kembali aplikasi AI client agar MCP server `snapback` terdaftar. Jangan menambahkan flag yang mencetak sesuatu ke `stdout` saat menjalankan `snapback mcp`.
+> Setelah mengubah config, tutup lalu buka kembali aplikasi AI client (atau muat ulang jendela/agent) agar MCP server `snapback` terdaftar. Jangan menambahkan flag yang mencetak sesuatu ke `stdout` saat menjalankan `snapback mcp`.
 
 ## Daftar cepat
 
-| Client | ID `--client` | Lokasi config | Format |
+| Client | ID `--client` (alias) | Lokasi config | Format |
 |---|---|---|---|
-| Claude Desktop | `claude-desktop` | Windows: `%APPDATA%\Claude\claude_desktop_config.json` · macOS: `~/Library/Application Support/Claude/claude_desktop_config.json` · Linux: `~/.config/Claude/claude_desktop_config.json` | JSON `mcpServers` |
-| Claude Code | `claude-code` | `~/.claude.json` | JSON `mcpServers` |
-| OpenCode | `opencode` | `~/.config/opencode/opencode.json` | JSON `mcp` |
-| Cursor | `cursor` | `~/.cursor/mcp.json` | JSON `mcpServers` |
+| Claude Desktop | `claude-desktop` (`claude`) | Windows: `%APPDATA%\Claude\claude_desktop_config.json` · macOS: `~/Library/Application Support/Claude/claude_desktop_config.json` · Linux: `~/.config/Claude/claude_desktop_config.json` | JSON `mcpServers` |
+| Claude Code | `claude-code` (`claudecode`) | `~/.claude.json` | JSON `mcpServers` |
+| OpenCode | `opencode` (`open-code`) | `~/.config/opencode/opencode.json` (Windows: `C:\Users\<nama>\.config\opencode\opencode.json`) | JSON `mcp` (`type: "local"`, `command: [..]`) |
+| Cursor | `cursor` | `~/.cursor/mcp.json` | JSON `mcpServers` (`type: "stdio"`) |
 | Windsurf | `windsurf` | `~/.codeium/windsurf/mcp_config.json` | JSON `mcpServers` |
-| Codex CLI | `codex` | `~/.codex/config.toml` | TOML `[mcp_servers.snapback]` |
+| Codex / ChatGPT Desktop | `codex` (`chatgpt`, `chatgpt-desktop`, `codex-desktop`) | `~/.codex/config.toml` | TOML `[mcp_servers.snapback]` |
+| Hermes Agent | `hermes` (`hermes-agent`) | `~/.hermes/config.yaml` | YAML `mcp_servers.snapback` |
+| OpenClaw | `openclaw` (`clawdbot`, `moltbot`) | `~/.openclaw/openclaw.json` | JSON5 `mcp.servers.snapback` |
+| Google Antigravity (Desktop / CLI / IDE) | `antigravity` (`antigravity-desktop`, `antigravity-cli`, `antigravity-ide`, `agy`, `google-antigravity`) | `~/.gemini/config/mcp_config.json` | JSON `mcpServers` |
+| Gemini CLI | `gemini-cli` (`gemini`) | `~/.gemini/settings.json` | JSON `mcpServers` |
+| Qwen Code | `qwen-code` (`qwen`) | `~/.qwen/settings.json` | JSON `mcpServers` |
+| VS Code / GitHub Copilot | `vscode-copilot` (`vscode`, `copilot`, `github-copilot`) | `~/.copilot/mcp-config.json` | JSON `mcpServers` (`type: "stdio"`) |
+| Cline | `cline` | `~/.cline/data/settings/cline_mcp_settings.json` | JSON `mcpServers` |
+| Kilo Code | `kilo-code` (`kilo`) | `~/.config/kilo/kilo.jsonc` | JSON5 `mcp.snapback` (`type: "local"`, `command: [..]`) |
+| Zed | `zed` | Windows: `%APPDATA%\Zed\settings.json` · Unix: `~/.config/zed/settings.json` | JSON `context_servers.snapback` |
+| LM Studio | `lm-studio` (`lmstudio`) | `~/.lmstudio/mcp.json` | JSON `mcpServers` (`type: "stdio"`) |
+| Kiro | `kiro` | `~/.kiro/settings/mcp.json` | JSON `mcpServers` |
+| Factory Droid | `factory-droid` (`factory`, `droid`) | `~/.factory/mcp.json` | JSON `mcpServers` |
+| Goose | `goose` | Windows: `%APPDATA%\Block\goose\config\config.yaml` · Unix: `~/.config/goose/config.yaml` | YAML `extensions.snapback` |
+
+Path di atas mengikuti home pengguna (`~` / `%USERPROFILE%`) dan folder config platform; di Windows `%APPDATA%` dipakai untuk Claude Desktop, Zed, dan Goose. `snapback mcp-config` (tanpa `--client`) hanya menampilkan client yang file config-nya sudah ada; `--client <id>` memilih satu client secara eksplisit (dan tetap boleh membuat file baru saat `--install`).
 
 ## Claude Desktop
 
@@ -119,6 +135,7 @@ Jika `snapback` tidak ada di `PATH`, tulis path absolut sebagai elemen pertama a
 {
   "mcpServers": {
     "snapback": {
+      "type": "stdio",
       "command": "snapback",
       "args": ["mcp"]
     }
@@ -141,9 +158,9 @@ Jika `snapback` tidak ada di `PATH`, tulis path absolut sebagai elemen pertama a
 }
 ```
 
-## Codex CLI
+## Codex / ChatGPT Desktop
 
-`~/.codex/config.toml` — tambahkan blok berikut di akhir file (tidak perlu mengubah baris lain):
+`~/.codex/config.toml` — tambahkan blok berikut di akhir file (tidak perlu mengubah baris lain). Format yang sama dipakai Codex CLI, Codex Desktop, dan ChatGPT Desktop:
 
 ```toml
 [mcp_servers.snapback]
@@ -159,9 +176,214 @@ command = "C:\\Program Files\\Snapback\\snapback.exe"
 args = ["mcp"]
 ```
 
+## Hermes Agent
+
+`~/.hermes/config.yaml` — helper menambahkan blok berikut di bawah `mcp_servers:` (membuat section baru bila belum ada, tanpa mengubah key lain):
+
+```yaml
+mcp_servers:
+  snapback:
+    command: "snapback"
+    args: ["mcp"]
+```
+
+Untuk path absolut di Windows, tulis `command: "C:\\Program Files\\Snapback\\snapback.exe"`.
+
+## OpenClaw
+
+`~/.openclaw/openclaw.json` (JSON5/JSONC, komentar dan trailing comma didukung):
+
+```json5
+{
+  "mcp": {
+    "servers": {
+      "snapback": {
+        "command": "snapback",
+        "args": ["mcp"],
+        "env": {},
+        "enabled": true
+      }
+    }
+  }
+}
+```
+
+Helper hanya menambahkan `mcp.servers.snapback` dan mempertahankan isi `mcp.servers` lain serta key lain seperti `gateway`.
+
+## Google Antigravity (Desktop / CLI / IDE)
+
+Antigravity App (Desktop), Antigravity IDE, dan Antigravity CLI (`agy`) berbagi satu konfigurasi MCP global di `~/.gemini/config/mcp_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "snapback": {
+      "command": "snapback",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Di Windows: `C:\Users\<nama>\.gemini\config\mcp_config.json`. Helper memakai ID `antigravity` (alias `antigravity-desktop`, `antigravity-cli`, `antigravity-ide`, `agy`) dan menulis entri `mcpServers.snapback` tanpa menghapus server lain. Kamu juga bisa membuka file ini dari UI Antigravity lewat **MCP Servers** → **Copy Config File Path** / **View raw config**. Setelah mengubah file, restart Antigravity atau reconnect server dari panel MCP.
+
+## Gemini CLI
+
+`~/.gemini/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "snapback": {
+      "command": "snapback",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+## Qwen Code
+
+`~/.qwen/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "snapback": {
+      "command": "snapback",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+## VS Code / GitHub Copilot
+
+`~/.copilot/mcp-config.json`:
+
+```json
+{
+  "mcpServers": {
+    "snapback": {
+      "type": "stdio",
+      "command": "snapback",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+## Cline
+
+`~/.cline/data/settings/cline_mcp_settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "snapback": {
+      "command": "snapback",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+## Kilo Code
+
+`~/.config/kilo/kilo.jsonc`:
+
+```jsonc
+{
+  "mcp": {
+    "snapback": {
+      "type": "local",
+      "command": ["snapback", "mcp"],
+      "enabled": true
+    }
+  }
+}
+```
+
+## Zed
+
+Windows: `%APPDATA%\Zed\settings.json`; Unix: `~/.config/zed/settings.json`:
+
+```json
+{
+  "context_servers": {
+    "snapback": {
+      "command": "snapback",
+      "args": ["mcp"],
+      "env": {}
+    }
+  }
+}
+```
+
+## LM Studio
+
+`~/.lmstudio/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "snapback": {
+      "type": "stdio",
+      "command": "snapback",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+## Kiro
+
+`~/.kiro/settings/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "snapback": {
+      "command": "snapback",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+## Factory Droid
+
+`~/.factory/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "snapback": {
+      "command": "snapback",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+## Goose
+
+Windows: `%APPDATA%\Block\goose\config\config.yaml`; Unix: `~/.config/goose/config.yaml` — helper menambahkan blok berikut di bawah `extensions:` (membuat section baru bila belum ada):
+
+```yaml
+extensions:
+  snapback:
+    name: snapback
+    type: stdio
+    cmd: "snapback"
+    args: ["mcp"]
+    enabled: true
+    envs: {}
+```
+
 ## Agent lain yang memakai format standar `mcpServers`
 
-Banyak klien MCP lain (mis. Cline, Roo Code, Jan, LibreChat, atau wrapper kustom) memakai bentuk JSON yang sama dengan Cursor:
+Banyak klien MCP lain (mis. Roo Code, Jan, LibreChat, atau wrapper kustom) memakai bentuk JSON yang sama dengan Claude Desktop:
 
 ```json
 {
@@ -178,11 +400,11 @@ Banyak klien MCP lain (mis. Cline, Roo Code, Jan, LibreChat, atau wrapper kustom
 
 | Tool | Argumen wajib | Argumen opsional | Kegunaan |
 |---|---|---|---|
-| `snapback_checkpoint` | `project_path` | `reason` | Simpan snapshot dengan ringkasan bahasa manusia; `reason` disimpan sebagai label. |
+| `snapback_checkpoint` | `project_path` | `reason` | Simpan snapshot dengan ringkasan bahasa manusia; `reason` disimpan sebagai label. Snapshot mencatat branch dan HEAD Git saat itu. |
 | `snapback_begin_run` | `project_path`, `actor`, `task_summary` | `parent_run_id` | Mulai sesi/subagent; mengembalikan `run_id` untuk `end_run` atau undo selektif. |
 | `snapback_end_run` | `run_id` | — | Akhiri sesi; snapshot akhir dan file tersentuh dihitung. |
 | `snapback_list` | `project_path` | `limit` (1–200, default 20) | Daftar snapshot terbaru beserta ringkasan dan label. |
-| `snapback_restore` | `project_path` | `snapshot_id`, `scope`, `force_overwrite_conflicts`, `ignore_active_edits` | Pulihkan proyek penuh, file terpilih, atau undo satu run. |
+| `snapback_restore` | `project_path` | `snapshot_id`, `scope`, `force_overwrite_conflicts`, `ignore_active_edits`, `switch_branch`, `ignore_branch_mismatch`, `files` (khusus `undo_run`) | Pulihkan proyek penuh, file terpilih, atau undo satu sesi/subagent. |
 
 Bentuk `scope`:
 
@@ -194,7 +416,11 @@ Bentuk `scope`:
 
 `snapshot_id` wajib untuk `full_project` dan `only_files`, dan diabaikan untuk `undo_run`.
 
-Jika restore menghasilkan konflik atau agent terdeteksi masih menulis, tool mengembalikan `isError: true` dengan penjelasan langkah berikutnya (mis. ulangi dengan `force_overwrite_conflicts: true` atau pilih `only_files`).
+Penanganan konflik dan branch:
+
+- Jika restore menghasilkan konflik, tool mengembalikan `isError: true` dengan `status: "conflict"` dan penjelasan langkah berikutnya (ulangi dengan `force_overwrite_conflicts: true` atau pilih `only_files`).
+- Jika agent terdeteksi masih menulis, tool mengembalikan `isError: true` dengan `status: "active_edit_warning"`; ulangi setelah tulisan selesai atau dengan `ignore_active_edits: true`.
+- Jika branch Git snapshot berbeda dari branch aktif, restore **tidak** dilakukan dan tool mengembalikan `isError: true` dengan `status: "branch_mismatch"`, `current_branch`, `snapshot_branch`, dan `can_switch`. Panggil ulang dengan `ignore_branch_mismatch: true` untuk memulihkan file saja tanpa pindah branch, atau `switch_branch: true` untuk pindah ke branch snapshot terlebih dahulu (bila `can_switch: true`) lalu memulihkan.
 
 ## Pemeriksaan cepat
 
@@ -204,4 +430,4 @@ Uji server MCP langsung dari terminal (di Windows bisa memakai PowerShell):
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"manual","version":"1.0"}}}' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | snapback mcp
 ```
 
-Output yang benar hanya berisi dua baris JSON-RPC: hasil `initialize` (id 1) dan daftar `tools` (id 2).
+Output yang benar hanya berisi dua baris JSON-RPC: hasil `initialize` (id 1) dan daftar `tools` (id 2). Periksa juga rencana config tanpa menulis dengan `snapback mcp-config --client antigravity --json` atau `snapback mcp-config --client hermes --json`.

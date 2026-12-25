@@ -1,8 +1,11 @@
-use snapback_core::watcher::spawn_watcher;
+use snapback_core::watcher::{
+    spawn_watcher, spawn_watcher_with_options, WatchOptions,
+};
 use snapback_core::{safe_join, CoreError, Engine, EngineConfig, RestoreOutcome};
-use snapback_protocol::{FileChangeKind, RestoreResult, RestoreScope, Snapshot};
+use snapback_protocol::{BranchEventKind, FileChangeKind, RestoreResult, RestoreScope, Snapshot};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicI64};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -40,6 +43,9 @@ fn expect_restored(outcome: RestoreOutcome) -> RestoreResult {
     match outcome {
         RestoreOutcome::Restored(result) => result,
         RestoreOutcome::Conflicts(conflicts) => panic!("tidak diharapkan ada konflik: {conflicts:?}"),
+        RestoreOutcome::BranchMismatch(info) => {
+            panic!("tidak diharapkan branch mismatch: {info:?}")
+        }
     }
 }
 
@@ -47,6 +53,9 @@ fn expect_conflicts(outcome: RestoreOutcome) -> Vec<snapback_protocol::ConflictF
     match outcome {
         RestoreOutcome::Conflicts(conflicts) => conflicts,
         RestoreOutcome::Restored(result) => panic!("diharapkan konflik, tapi restore sukses: {result:?}"),
+        RestoreOutcome::BranchMismatch(info) => {
+            panic!("diharapkan konflik, tapi branch mismatch: {info:?}")
+        }
     }
 }
 
@@ -65,6 +74,29 @@ fn file_exists_recursive(dir: &Path, name: &str) -> bool {
         }
     }
     false
+}
+
+fn git_cmd(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .expect("git harus tersedia untuk tes branch");
+    assert!(
+        output.status.success(),
+        "git {args:?} gagal: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn init_git_repo(root: &Path) {
+    git_cmd(root, &["init", "-q", "-b", "main"]);
+    git_cmd(root, &["config", "user.email", "snapback@example.test"]);
+    git_cmd(root, &["config", "user.name", "Snapback Test"]);
+    git_cmd(root, &["config", "commit.gpgsign", "false"]);
+    git_cmd(root, &["config", "core.autocrlf", "false"]);
 }
 
 fn blob_file_path(data: &Path, project_id: &str, content: &str) -> PathBuf {
@@ -685,4 +717,580 @@ fn gc_removes_orphan_blobs_left_without_snapshots() {
     assert_eq!(stats.blobs_deleted, 1);
     assert!(!orphan.exists());
     assert!(blob_file_path(&data, &project_id, "alpha").is_file());
+}
+
+#[test]
+fn git_branch_management_records_events_and_tracks_external_switch() {
+    let (_tmp, _data, project, mut engine) = setup();
+    write(&project, "a.txt", "main-v1");
+    init_git_repo(&project);
+    git_cmd(&project, &["add", "a.txt"]);
+    git_cmd(&project, &["commit", "-q", "-m", "awal"]);
+    let head1 = git_cmd(&project, &["rev-parse", "HEAD"]);
+
+    let status = engine.list_branches(&project).unwrap();
+    assert!(status.is_repo && status.can_manage && !status.detached);
+    assert_eq!(status.current_branch.as_deref(), Some("main"));
+    assert_eq!(status.head.as_deref(), Some(head1.as_str()));
+    assert!(status.branches.iter().any(|b| b.name == "main" && b.is_current));
+
+    let s1 = engine.create_checkpoint(&project, "manual", None, None).unwrap();
+    assert_eq!(s1.git_branch.as_deref(), Some("main"));
+    assert_eq!(s1.git_head.as_deref(), Some(head1.as_str()));
+
+    let (after_create, events) = engine.create_branch(&project, "fitur", true).unwrap();
+    assert_eq!(after_create.current_branch.as_deref(), Some("fitur"));
+    let kinds: Vec<BranchEventKind> = events.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, vec![BranchEventKind::Created, BranchEventKind::Switched]);
+    assert!(events.iter().all(|e| e.source == "snapback"));
+    assert_eq!(events[1].previous_branch.as_deref(), Some("main"));
+
+    write(&project, "a.txt", "fitur-v2");
+    git_cmd(&project, &["add", "a.txt"]);
+    git_cmd(&project, &["commit", "-q", "-m", "fitur"]);
+    let head2 = git_cmd(&project, &["rev-parse", "HEAD"]);
+    let s2 = engine.create_checkpoint(&project, "manual", None, None).unwrap();
+    assert_eq!(s2.git_branch.as_deref(), Some("fitur"));
+    assert_eq!(s2.git_head.as_deref(), Some(head2.as_str()));
+
+    let (after_switch, events) = engine.switch_branch(&project, "main").unwrap();
+    assert_eq!(after_switch.current_branch.as_deref(), Some("main"));
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, BranchEventKind::Switched);
+    assert_eq!(events[0].branch, "main");
+    assert_eq!(events[0].previous_branch.as_deref(), Some("fitur"));
+
+    let (_, events) = engine.create_branch(&project, "quick", false).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, BranchEventKind::Created);
+    assert_eq!(events[0].branch, "quick");
+
+    // Deleting the current branch and force-deleting an unmerged branch are refused.
+    let err = engine.delete_branch(&project, "main").unwrap_err();
+    assert!(matches!(err, CoreError::Invalid(_)));
+    let err = engine.delete_branch(&project, "fitur").unwrap_err();
+    assert!(matches!(err, CoreError::Invalid(_)));
+    assert!(matches!(
+        engine.create_branch(&project, "nama branch salah", false),
+        Err(CoreError::Invalid(_))
+    ));
+
+    let (after_delete, events) = engine.delete_branch(&project, "quick").unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, BranchEventKind::Deleted);
+    assert_eq!(events[0].branch, "quick");
+    assert!(!after_delete.branches.iter().any(|b| b.name == "quick"));
+
+    // Branch-only actions performed outside Snapback (e.g. by an agent) are
+    // detected from real `git` observations and attributed to the active run.
+    let run = engine
+        .begin_run(&project, None, "codex", Some("kerja branch".into()))
+        .unwrap();
+    let before = snapback_core::git::observe(&project).unwrap();
+    git_cmd(&project, &["switch", "-q", "-c", "agen-luar"]);
+    let after = snapback_core::git::observe(&project).unwrap();
+    let external = engine
+        .record_observed_branch_change(&s1.project_id, &before, &after, "git")
+        .unwrap();
+    let external_kinds: Vec<BranchEventKind> = external.iter().map(|e| e.kind).collect();
+    assert_eq!(
+        external_kinds,
+        vec![BranchEventKind::Created, BranchEventKind::Switched]
+    );
+    assert_eq!(external[1].branch, "agen-luar");
+    assert_eq!(external[1].previous_branch.as_deref(), Some("main"));
+    assert!(external.iter().all(|e| e.source == "git"));
+    assert!(external.iter().all(|e| e.run_id.as_deref() == Some(run.id.as_str())));
+    engine.end_run(&run.id).unwrap();
+
+    let history = engine.list_branch_events(&project, 50).unwrap();
+    assert!(history.iter().any(|e| e.kind == BranchEventKind::Deleted && e.branch == "quick"));
+    assert!(history.iter().any(|e| e.source == "git" && e.branch == "agen-luar"));
+    assert!(history.len() >= 7);
+}
+
+#[test]
+fn restore_branch_mismatch_requires_explicit_switch_or_ignore() {
+    let (_tmp, _data, project, mut engine) = setup();
+    write(&project, "a.txt", "main-v1");
+    init_git_repo(&project);
+    git_cmd(&project, &["add", "a.txt"]);
+    git_cmd(&project, &["commit", "-q", "-m", "awal"]);
+    let s_main = engine.create_checkpoint(&project, "manual", Some("main"), None).unwrap();
+    assert_eq!(s_main.git_branch.as_deref(), Some("main"));
+
+    engine.create_branch(&project, "fitur", true).unwrap();
+    write(&project, "a.txt", "fitur-v2");
+    git_cmd(&project, &["add", "a.txt"]);
+    git_cmd(&project, &["commit", "-q", "-m", "fitur"]);
+    let s_feat = engine.create_checkpoint(&project, "manual", Some("fitur"), None).unwrap();
+    assert_eq!(s_feat.git_branch.as_deref(), Some("fitur"));
+
+    engine.switch_branch(&project, "main").unwrap();
+    assert_eq!(read(&project, "a.txt"), "main-v1");
+
+    // Default restore never switches branches implicitly.
+    let outcome = engine
+        .restore(&project, s_feat.id, &RestoreScope::FullProject, false)
+        .unwrap();
+    match outcome {
+        RestoreOutcome::BranchMismatch(info) => {
+            assert_eq!(info.current_branch.as_deref(), Some("main"));
+            assert_eq!(info.snapshot_branch, "fitur");
+            assert!(info.can_switch);
+            assert!(info.message.contains("fitur"));
+            assert!(info.message.contains("main"));
+        }
+        other => panic!("diharapkan branch mismatch, dapat: {other:?}"),
+    }
+    assert_eq!(read(&project, "a.txt"), "main-v1");
+    assert_eq!(
+        engine.list_branches(&project).unwrap().current_branch.as_deref(),
+        Some("main")
+    );
+
+    // Explicit switch-branch restore switches first, then restores.
+    let outcome = engine
+        .restore_with_options(
+            &project,
+            s_feat.id,
+            &RestoreScope::FullProject,
+            false,
+            None,
+            true,
+            false,
+        )
+        .unwrap();
+    let result = expect_restored(outcome);
+    assert_eq!(read(&project, "a.txt"), "fitur-v2");
+    assert_eq!(
+        engine.list_branches(&project).unwrap().current_branch.as_deref(),
+        Some("fitur")
+    );
+    assert!(result.safety_backup_id.is_some());
+    assert!(result.message_for_ai.contains("fitur"));
+    let branch_events = engine.list_branch_events(&project, 30).unwrap();
+    assert!(branch_events.iter().any(|e| {
+        e.source == "restore" && e.kind == BranchEventKind::Switched && e.branch == "fitur"
+    }));
+
+    // File-only restore with explicit ignore leaves the current branch alone.
+    engine.switch_branch(&project, "main").unwrap();
+    assert_eq!(read(&project, "a.txt"), "main-v1");
+    write(&project, "a.txt", "main-v3");
+    let outcome = engine
+        .restore_with_options(
+            &project,
+            s_feat.id,
+            &RestoreScope::FullProject,
+            false,
+            None,
+            false,
+            true,
+        )
+        .unwrap();
+    let result = expect_restored(outcome);
+    assert_eq!(read(&project, "a.txt"), "fitur-v2");
+    assert_eq!(
+        engine.list_branches(&project).unwrap().current_branch.as_deref(),
+        Some("main")
+    );
+    assert_eq!(result.restored_files, vec!["a.txt".to_string()]);
+    let safety = engine
+        .db()
+        .get_snapshot(&s_main.project_id, result.safety_backup_id.unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(safety.git_branch.as_deref(), Some("main"));
+
+    // Same-branch restore proceeds without any mismatch gate.
+    let outcome = engine
+        .restore(&project, s_main.id, &RestoreScope::FullProject, false)
+        .unwrap();
+    let result = expect_restored(outcome);
+    assert_eq!(read(&project, "a.txt"), "main-v1");
+    assert_eq!(result.restored_files, vec!["a.txt".to_string()]);
+}
+
+#[test]
+fn git_subfolder_is_read_only_and_non_git_projects_are_unaffected() {
+    let tmp = TempDir::new().unwrap();
+    let data = tmp.path().join("data");
+    let mut config = EngineConfig::default();
+    config.auto_gc = false;
+    let mut engine = Engine::open_with_config(&data, config).unwrap();
+
+    let repo = tmp.path().join("repo");
+    let sub = repo.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    write(&repo, "sub/a.txt", "base");
+    init_git_repo(&repo);
+    git_cmd(&repo, &["add", "-A"]);
+    git_cmd(&repo, &["commit", "-q", "-m", "awal"]);
+
+    let status = engine.list_branches(&sub).unwrap();
+    assert!(status.is_repo);
+    assert!(!status.can_manage, "subfolder bukan root repo");
+    assert_eq!(status.current_branch.as_deref(), Some("main"));
+    let repo_root = PathBuf::from(status.repo_root.as_deref().unwrap());
+    assert!(repo_root.ends_with("repo"));
+    assert!(matches!(
+        engine.create_branch(&sub, "dari-sub", false),
+        Err(CoreError::Invalid(_))
+    ));
+
+    let s1 = engine.create_checkpoint(&sub, "manual", None, None).unwrap();
+    assert_eq!(s1.git_branch.as_deref(), Some("main"));
+
+    // Someone (e.g. an agent) switches the repository to another branch.
+    git_cmd(&repo, &["switch", "-q", "-c", "fitur"]);
+    write(&sub, "a.txt", "fitur-v2");
+
+    let outcome = engine
+        .restore(&sub, s1.id, &RestoreScope::FullProject, false)
+        .unwrap();
+    match outcome {
+        RestoreOutcome::BranchMismatch(info) => {
+            assert_eq!(info.snapshot_branch, "main");
+            assert_eq!(info.current_branch.as_deref(), Some("fitur"));
+            assert!(!info.can_switch);
+            assert!(info.message.contains("root repositori"));
+        }
+        other => panic!("diharapkan branch mismatch, dapat: {other:?}"),
+    }
+    let err = engine
+        .restore_with_options(&sub, s1.id, &RestoreScope::FullProject, false, None, true, false)
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Invalid(_)));
+    assert_eq!(
+        engine.list_branches(&sub).unwrap().current_branch.as_deref(),
+        Some("fitur"),
+        "switch branch yang diminta pun tidak boleh terjadi untuk subfolder"
+    );
+
+    // File-only restore still works when the user explicitly ignores mismatch.
+    let outcome = engine
+        .restore_with_options(
+            &sub,
+            s1.id,
+            &RestoreScope::FullProject,
+            false,
+            None,
+            false,
+            true,
+        )
+        .unwrap();
+    let _ = expect_restored(outcome);
+    assert_eq!(read(&sub, "a.txt"), "base");
+    assert_eq!(
+        engine.list_branches(&sub).unwrap().current_branch.as_deref(),
+        Some("fitur")
+    );
+
+    // A plain folder is not a Git repository and has no branch features.
+    let plain = tmp.path().join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    write(&plain, "note.txt", "halo");
+    let plain_status = engine.list_branches(&plain).unwrap();
+    assert!(!plain_status.is_repo && !plain_status.can_manage);
+    assert!(plain_status.current_branch.is_none());
+    assert!(matches!(
+        engine.create_branch(&plain, "x", false),
+        Err(CoreError::Invalid(_))
+    ));
+    let plain_snap = engine.create_checkpoint(&plain, "manual", None, None).unwrap();
+    assert!(plain_snap.git_branch.is_none() && plain_snap.git_head.is_none());
+}
+
+#[test]
+fn snapshot_trash_recover_and_permanent_purge() {
+    let (_tmp, data, project, mut engine) = setup();
+    write(&project, "a.txt", "alpha-1");
+    let s1 = engine.create_checkpoint(&project, "manual", Some("pertama"), None).unwrap();
+    let blob1 = blob_file_path(&data, &s1.project_id, "alpha-1");
+    assert!(blob1.is_file());
+
+    write(&project, "a.txt", "alpha-2");
+    let s2 = engine.create_checkpoint(&project, "manual", None, None).unwrap();
+    let blob2 = blob_file_path(&data, &s2.project_id, "alpha-2");
+    assert!(blob2.is_file());
+
+    let trashed = engine.trash_snapshot(&project, s1.id).unwrap();
+    assert!(trashed.deleted_at.is_some());
+    let active_ids: Vec<i64> = engine
+        .list_snapshots(&project, 20)
+        .unwrap()
+        .iter()
+        .map(|s| s.id)
+        .collect();
+    assert!(!active_ids.contains(&s1.id));
+    assert!(active_ids.contains(&s2.id));
+
+    let trash_list = engine.list_trashed_snapshots(&project, 20).unwrap();
+    assert_eq!(trash_list.len(), 1);
+    assert_eq!(trash_list[0].id, s1.id);
+    assert!(trash_list[0].deleted_at.is_some());
+    assert!(blob1.is_file(), "blob snapshot di sampah tetap dipertahankan");
+
+    // Trashed snapshots cannot be restored to disk, but can be recovered to timeline.
+    assert!(matches!(
+        engine.restore(&project, s1.id, &RestoreScope::FullProject, false),
+        Err(CoreError::SnapshotNotFound(_))
+    ));
+    let recovered = engine.restore_trashed_snapshot(&project, s1.id).unwrap();
+    assert!(recovered.deleted_at.is_none());
+    assert!(engine.list_trashed_snapshots(&project, 20).unwrap().is_empty());
+    assert!(engine
+        .list_snapshots(&project, 20)
+        .unwrap()
+        .iter()
+        .any(|s| s.id == s1.id));
+    assert!(matches!(
+        engine.restore_trashed_snapshot(&project, s2.id),
+        Err(CoreError::Invalid(_))
+    ));
+
+    // Permanent delete from trash also sweeps blobs that become unreferenced.
+    engine.trash_snapshot(&project, s1.id).unwrap();
+    let purge = engine.purge_snapshot(&project, s1.id).unwrap();
+    assert_eq!(purge.snapshot_id, s1.id);
+    assert!(purge.blobs_deleted >= 1);
+    assert!(!blob1.exists(), "blob yatim harus dihapus setelah purge");
+    assert!(blob2.is_file(), "blob snapshot lain tidak boleh ikut terhapus");
+    assert!(engine.list_trashed_snapshots(&project, 20).unwrap().is_empty());
+    assert!(matches!(
+        engine.purge_snapshot(&project, s1.id),
+        Err(CoreError::SnapshotNotFound(_))
+    ));
+    assert!(matches!(
+        engine.trash_snapshot(&project, 9999),
+        Err(CoreError::SnapshotNotFound(_))
+    ));
+
+    // Active snapshots can also be purged directly.
+    let purge2 = engine.purge_snapshot(&project, s2.id).unwrap();
+    assert_eq!(purge2.snapshot_id, s2.id);
+    assert!(!blob2.exists());
+    assert!(engine.list_snapshots(&project, 20).unwrap().is_empty());
+}
+
+#[test]
+fn project_soft_remove_recover_and_permanent_purge_keep_user_files() {
+    let (tmp, data, project, mut engine) = setup();
+    write(&project, "a.txt", "alpha");
+    let s1 = engine.create_checkpoint(&project, "manual", Some("awal"), None).unwrap();
+    let project_id = s1.project_id.clone();
+    assert!(data.join("projects").join(&project_id).exists());
+
+    let removed = engine.remove_project(&project, false).unwrap();
+    assert_eq!(removed.id, project_id);
+    assert!(removed.deleted_at.is_some());
+    assert!(engine.list_projects().unwrap().is_empty());
+    let with_deleted = engine.list_projects_with_deleted(true).unwrap();
+    assert_eq!(with_deleted.len(), 1);
+    assert!(with_deleted[0].deleted_at.is_some());
+    assert_eq!(with_deleted[0].snapshot_count, 1);
+    // The actual user project folder is untouched.
+    assert_eq!(read(&project, "a.txt"), "alpha");
+    assert!(matches!(
+        engine.list_snapshots(&project, 20),
+        Err(CoreError::ProjectNotFound(_))
+    ));
+
+    let restored = engine.restore_project(&project).unwrap();
+    assert!(restored.deleted_at.is_none());
+    assert_eq!(restored.snapshot_count, 1);
+    assert_eq!(engine.list_snapshots(&project, 20).unwrap().len(), 1);
+
+    // Soft-remove then selecting/re-adding the folder revives the project.
+    engine.remove_project(&project, false).unwrap();
+    let readded = engine.ensure_project(&project).unwrap();
+    assert_eq!(readded.id, project_id);
+    assert!(readded.deleted_at.is_none());
+    assert_eq!(engine.list_snapshots(&project, 20).unwrap().len(), 1);
+
+    // Permanent removal deletes Snapback history/blobs but never user files.
+    engine.remove_project(&project, false).unwrap();
+    let purged = engine.remove_project(&project, true).unwrap();
+    assert_eq!(purged.id, project_id);
+    assert!(engine.list_projects_with_deleted(true).unwrap().is_empty());
+    assert!(!data.join("projects").join(&project_id).exists());
+    assert!(!data.join("trash").join(&project_id).exists());
+    assert!(project.join("a.txt").is_file());
+    assert_eq!(read(&project, "a.txt"), "alpha");
+    assert!(matches!(
+        engine.restore_project(&project),
+        Err(CoreError::ProjectNotFound(_))
+    ));
+
+    let missing = tmp.path().join("tidak-terdaftar");
+    fs::create_dir_all(&missing).unwrap();
+    assert!(matches!(
+        engine.remove_project(&missing, false),
+        Err(CoreError::ProjectNotFound(_))
+    ));
+}
+
+#[test]
+fn hidden_watch_opt_in_is_persisted_and_controls_manifest() {
+    let (_tmp, _data, project, mut engine) = setup();
+    write(&project, "src/a.txt", "v1");
+    write(&project, ".env", "SECRET=1");
+    write(&project, ".github/workflows/ci.yml", "name: ci");
+    write(&project, ".vscode/settings.json", "{}");
+    write(&project, ".snapback/internal.txt", "internal");
+    write(&project, "node_modules/pkg/index.js", "build-noise");
+
+    let registered = engine.ensure_project(&project).unwrap();
+    assert!(!registered.watch_hidden, "default hidden watch harus mati");
+    let default_snap = engine.create_checkpoint(&project, "manual", None, None).unwrap();
+    let default_paths: Vec<&str> = default_snap
+        .files
+        .iter()
+        .map(|f| f.rel_path.as_str())
+        .collect();
+    assert_eq!(default_paths, vec!["src/a.txt"]);
+
+    let enabled = engine.set_watch_hidden(&project, true).unwrap();
+    assert!(enabled.watch_hidden);
+    assert!(
+        engine.ensure_project(&project).unwrap().watch_hidden,
+        "preferensi hidden watch tersimpan di database"
+    );
+    let hidden_snap = engine.create_checkpoint(&project, "manual", None, None).unwrap();
+    let hidden_paths: Vec<&str> = hidden_snap
+        .files
+        .iter()
+        .map(|f| f.rel_path.as_str())
+        .collect();
+    assert_eq!(
+        hidden_paths,
+        vec![
+            ".env",
+            ".github/workflows/ci.yml",
+            ".vscode/settings.json",
+            "src/a.txt"
+        ],
+        ".snapback dan node_modules tetap tidak dilacak"
+    );
+
+    let disabled = engine.set_watch_hidden(&project, false).unwrap();
+    assert!(!disabled.watch_hidden);
+    let off_snap = engine.create_checkpoint(&project, "manual", None, None).unwrap();
+    let off_paths: Vec<&str> = off_snap.files.iter().map(|f| f.rel_path.as_str()).collect();
+    assert_eq!(off_paths, vec!["src/a.txt"]);
+}
+
+#[test]
+fn restore_never_overwrites_or_deletes_git_internals_even_when_tracked() {
+    let (_tmp, _data, project, mut engine) = setup();
+    write(&project, "src/a.txt", "main-v1");
+    write(&project, ".github/workflows/ci.yml", "name: main-v1");
+    init_git_repo(&project);
+    git_cmd(&project, &["add", "-A"]);
+    git_cmd(&project, &["commit", "-q", "-m", "awal"]);
+
+    engine.ensure_project(&project).unwrap();
+    engine.set_watch_hidden(&project, true).unwrap();
+    let s1 = engine.create_checkpoint(&project, "manual", Some("hidden v1"), None).unwrap();
+    let s1_paths: Vec<&str> = s1.files.iter().map(|f| f.rel_path.as_str()).collect();
+    assert!(s1_paths.contains(&".github/workflows/ci.yml"));
+    assert!(s1_paths.contains(&".git/HEAD"));
+    assert!(s1_paths.contains(&".git/config"));
+
+    // Hidden content changes, plus `.git` internals that look like ordinary
+    // tracked changes: a modified config file and a newly added probe file.
+    write(&project, "src/a.txt", "main-v2");
+    write(&project, ".github/workflows/ci.yml", "name: main-v2");
+    write(&project, ".git/snapback-probe.txt", "probe-asli");
+    let config_path = project.join(".git/config");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    config.push_str("\n# changed outside snapback\n");
+    fs::write(&config_path, &config).unwrap();
+
+    let s2 = engine.create_checkpoint(&project, "manual", Some("hidden v2"), None).unwrap();
+    let s2_paths: Vec<&str> = s2.files.iter().map(|f| f.rel_path.as_str()).collect();
+    assert!(s2_paths.contains(&".git/snapback-probe.txt"));
+    assert!(s2_paths.contains(&".git/config"));
+
+    let result = expect_restored(
+        engine
+            .restore(&project, s1.id, &RestoreScope::FullProject, false)
+            .unwrap(),
+    );
+    assert!(result.restored_files.iter().any(|p| p == "src/a.txt"));
+    assert!(result
+        .restored_files
+        .iter()
+        .any(|p| p == ".github/workflows/ci.yml"));
+    assert!(result.skipped_files.iter().any(|p| p == ".git/config"));
+    assert!(result
+        .skipped_files
+        .iter()
+        .any(|p| p == ".git/snapback-probe.txt"));
+
+    assert_eq!(read(&project, "src/a.txt"), "main-v1");
+    assert_eq!(read(&project, ".github/workflows/ci.yml"), "name: main-v1");
+    assert_eq!(
+        fs::read_to_string(&config_path).unwrap(),
+        config,
+        ".git/config tidak boleh ditimpa oleh restore"
+    );
+    assert_eq!(
+        read(&project, ".git/snapback-probe.txt"),
+        "probe-asli",
+        "file baru di dalam .git tidak boleh dihapus oleh restore"
+    );
+}
+
+#[test]
+fn watcher_hidden_option_flushes_dot_paths_and_ignores_internal_dirs() {
+    let (_tmp, _data, project, mut engine) = setup_with(|cfg| {
+        cfg.quiet_period_ms = 150;
+        cfg.max_wait_ms = 500;
+    });
+    write(&project, "src/a.txt", "v1");
+    engine.ensure_project(&project).unwrap();
+    engine.set_watch_hidden(&project, true).unwrap();
+    let baseline = engine.create_checkpoint(&project, "manual", None, None).unwrap();
+
+    let paused = Arc::new(AtomicBool::new(false));
+    let last_activity = Arc::new(AtomicI64::new(0));
+    let (tx_flush, rx_flush) = mpsc::channel::<Vec<String>>();
+    let mut handle = spawn_watcher_with_options(
+        project.clone(),
+        engine.config().clone(),
+        paused,
+        last_activity,
+        WatchOptions { include_hidden: true },
+        Arc::new(move |paths| {
+            let _ = tx_flush.send(paths);
+        }),
+        Arc::new(|_| {}),
+    )
+    .unwrap();
+
+    write(&project, ".github/workflows/ci.yml", "name: ci");
+    let first = rx_flush
+        .recv_timeout(Duration::from_secs(5))
+        .expect("watcher harus flush untuk perubahan hidden");
+    assert!(first.iter().any(|p| p == ".github/workflows/ci.yml"));
+
+    // Internal `.snapback` must never trigger a flush even with hidden on.
+    write(&project, ".snapback/internal.txt", "noise");
+    write(&project, ".snapback-trash/old.txt", "noise");
+    std::thread::sleep(Duration::from_millis(450));
+    assert!(
+        rx_flush.try_recv().is_err(),
+        "folder internal Snapback tidak boleh memicu flush"
+    );
+
+    let snap = engine
+        .create_watcher_checkpoint(&baseline.project_id)
+        .unwrap()
+        .expect("perubahan hidden harus menghasilkan snapshot");
+    let paths: Vec<&str> = snap.files.iter().map(|f| f.rel_path.as_str()).collect();
+    assert!(paths.contains(&".github/workflows/ci.yml"));
+    assert!(!paths.iter().any(|p| p.starts_with(".snapback")));
+    handle.stop();
 }

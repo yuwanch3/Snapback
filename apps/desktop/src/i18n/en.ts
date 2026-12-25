@@ -53,6 +53,12 @@ export const en: T = {
   noProjectSub: "Choose a folder to start",
   addFolder: "Add folder",
   stopWatching: "Stop watching",
+  refreshWatch: "Refresh watching",
+  refreshWatchTitle: "Re-attach the file watcher, capture missed changes, and refresh branch status",
+  watchHidden: "Watch hidden folders",
+  watchHiddenTitle:
+    "Optional: also record changes in hidden folders like .git, .github, .vscode (off by default). .git contents are never overwritten on restore.",
+  watchHiddenOnMark: "Hidden folders are watched",
   activeProjectMark: "Active project",
 
   // Sidebar
@@ -160,8 +166,12 @@ export const en: T = {
   darkT: "Dark",
   system: "System",
   language: "Language",
-  autostart: "Start when computer starts",
-  autostartSub: "Runs in the system tray after you sign in.",
+  autostart: "Start automatically at sign-in",
+  autostartSub:
+    "On by default after install. Snapback starts hidden in the tray and immediately monitors your projects.",
+  hiddenWatch: "Hidden folders",
+  hiddenWatchSub:
+    "Also watch dot-prefixed files/folders like .git, .github, .vscode. Off by default; .git contents are never overwritten on restore.",
   dataDir: "Data folder",
   open: "Open",
   cleanup: "Old history",
@@ -214,6 +224,13 @@ export const en: T = {
   toastUnwatchFailed: "Couldn't stop watching",
   toastResumed: (name) => `Watching ${name} again.`,
   toastResumeFailed: "Couldn't resume watching",
+  toastWatchRefreshed: (name) =>
+    `Watching ${name} refreshed. Missed changes were checked.`,
+  toastRefreshWatchFailed: "Couldn't refresh watching",
+  toastHiddenWatchOn: (name) =>
+    `Hidden folders in ${name} are now watched (.git, .github, .vscode, ...). .git contents are never overwritten on restore.`,
+  toastHiddenWatchOff: (name) => `Hidden-folder watching for ${name} is off.`,
+  toastHiddenWatchFailed: "Couldn't change hidden-folder watching",
   toastCheckpoint: (time, title) => `Restore point saved (${time}): ${title}`,
   toastCheckpointFailed: "Couldn't create restore point",
   toastPinned: (id) => `Point #${id} pinned.`,
@@ -227,12 +244,160 @@ export const en: T = {
   toastHistoryLoadFailed: "Couldn't load history",
   toastWatcherError: "File watcher reported an error",
   unknownError: "unknown error",
-  toastAutostartOn: "Snapback will start automatically when the computer starts.",
-  toastAutostartOff: "Start when computer starts is now off.",
+  toastAutostartOn: "Snapback will start hidden in the tray when you sign in.",
+  toastAutostartOff: "Start automatically at sign-in is now off.",
   toastAutostartFailed: "Couldn't change autostart setting",
   toastGcDone: (snapshots, blobs) => `Cleanup finished: ${snapshots} ${snapshots === 1 ? "point" : "points"} and ${blobs} ${blobs === 1 ? "blob" : "blobs"} removed.`,
   toastOpenDataDirFailed: "Couldn't open data folder",
   pickerDesktopOnly: "The folder picker is only available in the Snapback desktop app.",
   pickDialogTitle: "Choose a project folder to watch",
   pickFolderFailed: "Couldn't open the folder dialog",
+
+  // Git branches
+  branch: "Branch",
+  branchTitle: "Git branches",
+  branchButtonTitle: "View and manage the project's Git branches",
+  branchCurrent: "Current branch",
+  branchDetached: "Detached HEAD",
+  branchDetachedShort: (short) => `HEAD ${short}`,
+  branchNotRepo: "This project folder isn't a Git repository. Branch features are unavailable.",
+  branchSubfolder: (root) =>
+    `This project folder is inside a Git repository (${root}). Branches are view-only here; create, switch, or delete them from the repository root.`,
+  branchReadOnly: "View only",
+  branchList: "Branch list",
+  branchCurrentMark: "Current",
+  branchEmpty: "No branches yet.",
+  branchDirtyHint: "There are uncommitted changes. Git may refuse to switch branches.",
+  branchCreateLabel: "Create a new branch",
+  branchCreatePlaceholder: "e.g. feature/login",
+  branchCreateSwitch: "Switch to the new branch right away",
+  branchCreate: "Create branch",
+  branchCreating: "Creating…",
+  branchSwitch: "Switch",
+  branchSwitching: "Switching…",
+  branchDelete: "Delete",
+  branchDeleting: "Deleting…",
+  branchDeleteConfirmTitle: (name) => `Delete branch '${name}'?`,
+  branchDeleteConfirmBody:
+    "Branches are only deleted with git branch -d (never forced). Git refuses unmerged or currently active branches.",
+  branchDeleteConfirm: "Delete branch",
+  branchLoadFailed: "Couldn't load Git branches",
+  branchEventsTab: "Branch activity",
+  branchEventsHint: "Includes branch switches made by agents outside Snapback.",
+  branchEventsEmpty: "No branch activity yet.",
+  branchEventCreated: "Branch created",
+  branchEventSwitched: "Branch switched",
+  branchEventDeleted: "Branch deleted",
+  branchEventDetached: "Detached HEAD",
+  branchEventCreatedText: (branch) => `Branch ${branch} created`,
+  branchEventDeletedText: (branch) => `Branch ${branch} deleted`,
+  branchEventSwitchedText: (from, to) => `Switched branch: ${from} → ${to}`,
+  branchEventSwitchedFromDetached: (to) => `Switched branch: detached HEAD → ${to}`,
+  branchEventDetachedText: (short, from) =>
+    from ? `Detached HEAD at ${short} (from ${from})` : `Detached HEAD at ${short}`,
+  branchSourceSnapback: "Snapback",
+  branchSourceGit: "Git / agent",
+  branchSourceRestore: "Restore",
+  snapshotBranchTitle: (branch, head) =>
+    head ? `Branch ${branch} · commit ${head}` : `Branch ${branch}`,
+  snapshotDetachedTitle: (head) => `Detached HEAD at commit ${head}`,
+  toastBranchCreated: (name) => `Branch '${name}' created.`,
+  toastBranchCreatedSwitched: (name) => `Branch '${name}' created and checked out.`,
+  toastBranchSwitched: (name) => `Switched to branch '${name}'.`,
+  toastBranchDeleted: (name) => `Branch '${name}' deleted.`,
+
+  // Timeline: day groups & custom time-range separators
+  timelineCollapse: "Hide group",
+  timelineExpand: "Show group",
+  timelineAddSeparator: "Add separator",
+  timelineRangeTitle: "Time-range separator",
+  timelineRangeSub:
+    "Create a named section for a specific time range. Snapshots inside the range are grouped under this separator and can be collapsed/expanded like day groups.",
+  timelineRangeDefaultName: "Time range",
+  timelineRangeName: "Separator name (optional)",
+  timelineRangeNamePlaceholder: "e.g. Release v0.4",
+  timelineRangeStart: "Start",
+  timelineRangeEnd: "End",
+  timelineRangeAdd: "Add separator",
+  timelineRangeDelete: "Delete",
+  timelineRangeDeleteLabel: (name) => `Delete separator ${name}`,
+  timelineRangeEmpty: "No separators yet. Create one to mark a time range on the timeline.",
+  timelineRangeInvalidTime: "Enter a valid start and end time.",
+  timelineRangeInvalidOrder: "End time must be after the start time.",
+  timelineRangeOverlap: "This range overlaps an existing separator.",
+
+  // Snapshot trash
+  deletePoint: "Move to trash",
+  deletePointTitle: "Move this point to Snapback's trash (still recoverable)",
+  toastSnapshotTrashed: (id) =>
+    `Point #${id} moved to the trash. You can still recover it from the Trash tab.`,
+  toastSnapshotTrashFailed: "Couldn't move the point to trash",
+  trashTab: "Trash",
+  trashTitle: "Point trash",
+  trashSub:
+    "Points in the trash can still be recovered to the timeline. Permanent delete removes their backup files and cannot be undone.",
+  trashEmptyTitle: "Trash is empty",
+  trashEmptyBody: "Points removed from the timeline appear here and can still be recovered.",
+  trashDeletedAt: (when) => `Moved ${when}`,
+  trashPickHint: "Pick a point on the left to recover it or delete it permanently.",
+  trashRestore: "Recover to timeline",
+  trashRestoring: "Recovering…",
+  trashPurge: "Delete permanently",
+  trashPurging: "Deleting permanently…",
+  trashPurgeTitle: "Delete this point permanently?",
+  trashPurgeBody: (id) =>
+    `Point #${id} and any backup files no longer used will be permanently deleted. This cannot be undone.`,
+  trashPurgeConfirm: "Delete permanently",
+  toastTrashRestored: (id) => `Point #${id} recovered to the timeline.`,
+  toastTrashRestoreFailed: "Couldn't recover the point from trash",
+  toastSnapshotPurged: (id, blobs) =>
+    `Point #${id} permanently deleted (${blobs} ${blobs === 1 ? "blob" : "blobs"} cleaned up).`,
+  toastSnapshotPurgeFailed: "Couldn't permanently delete the point",
+
+  // Restore branch warning
+  branchMismatchTitle: "This snapshot is from another branch",
+  branchMismatchBody: (snapshotBranch, currentBranch) =>
+    `This snapshot was taken on branch '${snapshotBranch}', but the active branch is '${currentBranch}'. Restore won't switch branches without your permission.`,
+  branchMismatchNoBranch: "no branch / detached HEAD",
+  branchMismatchFileOnlyHint: "Restore only the file contents and leave the active branch as it is.",
+  branchMismatchFileOnly: "Restore files only",
+  branchMismatchSwitchHint: (snapshotBranch) =>
+    `Switch to branch '${snapshotBranch}' first (a safety backup is created automatically), then restore. After that this snapshot can be restored in one click.`,
+  branchMismatchSwitch: (snapshotBranch) => `Switch to '${snapshotBranch}' and restore`,
+  branchMismatchNoSwitch: (root) =>
+    `This project sits in a repository subfolder (${root}), so Snapback can't switch branches automatically. Switch branches manually from the repository root, then try again.`,
+  branchMismatchBranchGone: (branch) =>
+    `Branch '${branch}' no longer exists in the repository, so only a file-only restore is available.`,
+  branchMismatchNoSwitchGeneric:
+    "Snapback can't switch to this snapshot's branch automatically. Switch branches manually and try again.",
+
+  // Remove project from Snapback
+  projectRemoveMenu: "Remove project from Snapback…",
+  projectRemoveTitle: "Remove project from Snapback",
+  projectRemoveBody: (name) =>
+    `Project '${name}' will be removed from Snapback. Your project folder and original files on disk will NEVER be deleted.`,
+  projectRemovePath: (path) => `Project folder (will not be touched): ${path}`,
+  projectRemoveSoft: "Move to Snapback trash",
+  projectRemoveSoftSub:
+    "The project is hidden from the list and its history stays saved. You can restore it at any time.",
+  projectRemovePermanent: "Permanently delete project history",
+  projectRemovePermanentSub:
+    "All snapshots and project history inside Snapback are cleared. Your project folder stays safe.",
+  projectRemovePermanentWarn:
+    "Warning: the project's history and snapshots inside Snapback will be permanently lost and cannot be recovered. The project folder on disk is not deleted.",
+  projectRemovePermanentCheck: "I understand this project's Snapback history will be permanently lost.",
+  projectRemoveConfirm: "Remove from Snapback",
+  projectRemoveConfirmPermanent: "Permanently delete history",
+  projectRemoving: "Removing…",
+  projectRemovedSection: "Removed from Snapback",
+  projectRestore: "Restore",
+  projectRestoring: "Restoring…",
+  projectRestoreTitle: (name) => `Restore project '${name}' to Snapback`,
+  toastProjectRemoved: (name) =>
+    `Project '${name}' removed from Snapback. Your project folder was not touched.`,
+  toastProjectRemovedPermanent: (name) =>
+    `Project '${name}' history permanently deleted from Snapback. Your project folder was not touched.`,
+  toastProjectRemoveFailed: "Couldn't remove the project from Snapback",
+  toastProjectRestored: (name) => `Project '${name}' restored to Snapback.`,
+  toastProjectRestoreFailed: "Couldn't restore the project",
 };

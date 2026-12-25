@@ -1,7 +1,7 @@
 {
   "name": "snapback-desktop",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "description": "Snapback desktop UI — local-first time machine for vibe coding & multi-agent AI",
   "scripts": {

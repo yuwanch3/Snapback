@@ -17,6 +17,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const LATEST_PROTOCOL_VERSION: &str = "2025-06-18";
+const AUTO_ACTIVATE_ENV: &str = "SNAPBACK_MCP_AUTO_ACTIVATE";
 
 struct RpcError {
     code: i64,
@@ -167,7 +168,7 @@ impl McpServer {
                 "title": "Snapback Time Machine",
                 "version": env!("CARGO_PKG_VERSION")
             },
-            "instructions": "Snapback adalah mesin waktu lokal untuk proyek kode. Panggil snapback_checkpoint dengan project_path dan reason (alasan dari prompt user) untuk menyimpan titik aman, gunakan snapback_begin_run / snapback_end_run untuk membungkus sesi atau subagent (run_id dipakai untuk undo selektif), snapback_list untuk melihat riwayat, dan snapback_restore untuk mengembalikan file. Saat restore berhasil, konteks file di disk berubah: hasil tool berisi daftar file yang berubah dan pesan untuk disinkronkan ke konteks AI."
+            "instructions": "Snapback adalah mesin waktu lokal untuk proyek kode. Saat MCP terhubung, Snapback otomatis berjalan di latar dan memantau proyek (kecuali dinonaktifkan lewat SNAPBACK_MCP_AUTO_ACTIVATE=0). Panggil snapback_checkpoint dengan project_path dan reason (alasan dari prompt user) untuk menyimpan titik aman, gunakan snapback_begin_run / snapback_end_run untuk membungkus sesi atau subagent (run_id dipakai untuk undo selektif), snapback_list untuk melihat riwayat, dan snapback_restore untuk mengembalikan file. Saat restore berhasil, konteks file di disk berubah: hasil tool berisi daftar file yang berubah dan pesan untuk disinkronkan ke konteks AI."
         })
     }
 
@@ -197,6 +198,7 @@ impl McpServer {
 
     fn tool_checkpoint(&self, args: &Map<String, Value>) -> Result<Value, RpcError> {
         let project = required_project_path(args, "project_path")?;
+        ensure_watched(&project);
         let reason = optional_string(args, "reason")?;
         let label = reason
             .map(|r| r.trim().to_string())
@@ -238,6 +240,7 @@ impl McpServer {
 
     fn tool_begin_run(&self, args: &Map<String, Value>) -> Result<Value, RpcError> {
         let project = required_project_path(args, "project_path")?;
+        ensure_watched(&project);
         let actor = optional_string(args, "actor")?
             .map(|a| a.trim().to_string())
             .filter(|a| !a.is_empty())
@@ -277,6 +280,7 @@ impl McpServer {
 
     fn tool_list(&self, args: &Map<String, Value>) -> Result<Value, RpcError> {
         let project = required_project_path(args, "project_path")?;
+        ensure_watched(&project);
         let limit = optional_u64(args, "limit")?.unwrap_or(20).clamp(1, 200);
         let snapshots: Vec<Snapshot> = expect_ok(daemon_call(DaemonRequest::ListSnapshots {
             root_path: project,
@@ -315,6 +319,7 @@ impl McpServer {
 
     fn tool_restore(&self, args: &Map<String, Value>) -> Result<Value, RpcError> {
         let project = required_project_path(args, "project_path")?;
+        ensure_watched(&project);
         let scope = match args.get("scope") {
             None | Some(Value::Null) => RestoreScope::FullProject,
             Some(Value::String(s)) if s == "full_project" || s == "full" => RestoreScope::FullProject,
@@ -338,6 +343,9 @@ impl McpServer {
         };
         let force = optional_bool(args, "force_overwrite_conflicts")?.unwrap_or(false);
         let ignore_active = optional_bool(args, "ignore_active_edits")?.unwrap_or(false);
+        let switch_branch = optional_bool(args, "switch_branch")?.unwrap_or(false);
+        let ignore_branch_mismatch =
+            optional_bool(args, "ignore_branch_mismatch")?.unwrap_or(false);
 
         let response = daemon_call(DaemonRequest::Restore {
             root_path: project,
@@ -346,6 +354,8 @@ impl McpServer {
             force_overwrite_conflicts: force,
             ignore_active_edits: ignore_active,
             filter_rel_paths,
+            switch_branch,
+            ignore_branch_mismatch,
         })?;
 
         match response {
@@ -404,6 +414,32 @@ impl McpServer {
                     true,
                 ))
             }
+            DaemonResponse::BranchMismatch {
+                current_branch,
+                snapshot_branch,
+                can_switch,
+                message,
+            } => {
+                let mut text = format!("Peringatan branch: {message}\nRestore belum dilakukan.");
+                text.push_str(
+                    "\nPilih: panggil ulang dengan ignore_branch_mismatch=true untuk restore file saja",
+                );
+                if can_switch {
+                    text.push_str(", atau switch_branch=true untuk pindah ke branch snapshot lalu restore.");
+                } else {
+                    text.push('.');
+                }
+                Ok(tool_result(
+                    text,
+                    Some(json!({
+                        "status": "branch_mismatch",
+                        "current_branch": current_branch,
+                        "snapshot_branch": snapshot_branch,
+                        "can_switch": can_switch
+                    })),
+                    true,
+                ))
+            }
             DaemonResponse::Err { message } => Err(RpcError::daemon(message)),
         }
     }
@@ -431,6 +467,9 @@ fn expect_ok<T: serde::de::DeserializeOwned>(response: DaemonResponse) -> Result
         ))),
         DaemonResponse::ActiveEditWarning { last_activity_ms } => Err(RpcError::daemon(format!(
             "peringatan edit aktif tidak terduga dari daemon ({last_activity_ms} ms)"
+        ))),
+        DaemonResponse::BranchMismatch { message, .. } => Err(RpcError::daemon(format!(
+            "peringatan branch tidak terduga dari daemon: {message}"
         ))),
     }
 }
@@ -551,6 +590,177 @@ pub fn validate_project_path(raw: &str) -> Result<PathBuf, String> {
     let canonical = std::fs::canonicalize(path)
         .map_err(|err| format!("project_path tidak dapat diakses ({}): {err}", path.display()))?;
     Ok(canonical)
+}
+
+fn auto_activate_enabled() -> bool {
+    match std::env::var(AUTO_ACTIVATE_ENV) {
+        Ok(raw) => {
+            let normalized = raw.trim().to_ascii_lowercase();
+            !matches!(normalized.as_str(), "0" | "false" | "no" | "off")
+        }
+        Err(_) => true,
+    }
+}
+
+fn env_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+}
+
+#[cfg(windows)]
+fn comparable_path(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+}
+
+#[cfg(not(windows))]
+fn comparable_path(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    comparable_path(a) == comparable_path(b)
+}
+
+fn same_or_under(path: &Path, base: &Path) -> bool {
+    let p = comparable_path(path);
+    let b = comparable_path(base);
+    if p == b {
+        return true;
+    }
+    let prefix = if b.ends_with(std::path::MAIN_SEPARATOR) {
+        b
+    } else {
+        format!("{b}{}", std::path::MAIN_SEPARATOR)
+    };
+    p.starts_with(&prefix)
+}
+
+/// Avoid auto-registering a drive root, the user's home/Users folder, or
+/// operating-system directories when the MCP client starts in a broad cwd.
+fn is_risky_project_root(path: &Path) -> bool {
+    if path.parent().is_none() {
+        return true;
+    }
+    let home = env_path("HOME").or_else(|| env_path("USERPROFILE"));
+    if let Some(home) = &home {
+        if same_path(path, home) {
+            return true;
+        }
+        if home
+            .parent()
+            .map(|parent| !parent.as_os_str().is_empty() && same_path(path, parent))
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    if cfg!(windows) {
+        for key in ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"] {
+            if let Some(base) = env_path(key) {
+                if same_or_under(path, &base) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    const EXACT: &[&str] = &[
+        "/",
+        "/tmp",
+        "/var",
+        "/private/tmp",
+        "/private/var",
+        "/home",
+        "/Users",
+        "/root",
+        "/opt",
+        "/mnt",
+        "/media",
+        "/srv",
+        "/run",
+    ];
+    for base in EXACT {
+        if same_path(path, Path::new(base)) {
+            return true;
+        }
+    }
+    const SYSTEM_TREES: &[&str] = &[
+        "/bin",
+        "/sbin",
+        "/usr",
+        "/etc",
+        "/lib",
+        "/lib64",
+        "/boot",
+        "/dev",
+        "/proc",
+        "/sys",
+        "/System",
+        "/Library",
+        "/Applications",
+    ];
+    SYSTEM_TREES
+        .iter()
+        .any(|base| same_or_under(path, Path::new(base)))
+}
+
+fn watch_project_best_effort(project: &Path, context: &str) -> bool {
+    match daemon_call(DaemonRequest::WatchProject {
+        root_path: project.to_path_buf(),
+    }) {
+        Ok(DaemonResponse::Err { message }) => {
+            tracing::warn!(%message, %context, "auto-watch project MCP gagal");
+            false
+        }
+        Ok(_) => true,
+        Err(err) => {
+            tracing::debug!(message = %err.message, %context, "auto-watch project MCP gagal");
+            false
+        }
+    }
+}
+
+/// Called before every tool that names a project so the first change made by
+/// an AI agent is recorded even if the MCP startup thread lost the race.
+fn ensure_watched(project: &Path) {
+    if !auto_activate_enabled() || is_risky_project_root(project) {
+        return;
+    }
+    let _ = watch_project_best_effort(project, "tool");
+}
+
+/// Non-blocking daemon warm-up when `snapback mcp` connects: start the daemon
+/// and watch the project from `SNAPBACK_PROJECT_PATH` (or cwd) in the
+/// background so the first agent edit is captured even when the agent never
+/// calls a Snapback tool.
+fn start_auto_watch() {
+    if !auto_activate_enabled() {
+        return;
+    }
+    let candidate = env_path("SNAPBACK_PROJECT_PATH").or_else(|| std::env::current_dir().ok());
+    let Some(candidate) = candidate else {
+        return;
+    };
+    let spawned = std::thread::Builder::new()
+        .name("snapback-mcp-autowatch".to_string())
+        .spawn(move || {
+            let Ok(canonical) = validate_project_path(&candidate.to_string_lossy()) else {
+                tracing::debug!(path = %candidate.display(), "project MCP tidak valid untuk auto-watch");
+                return;
+            };
+            if is_risky_project_root(&canonical) {
+                tracing::debug!(path = %canonical.display(), "folder induk/sistem dilewati untuk auto-watch");
+                return;
+            }
+            if watch_project_best_effort(&canonical, "startup") {
+                tracing::info!(path = %canonical.display(), "Snapback auto-watch aktif untuk proyek MCP");
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!(%err, "gagal memulai thread auto-watch MCP");
+    }
 }
 
 fn sanitize_actor(input: &str) -> String {
@@ -682,6 +892,8 @@ fn tools_catalog() -> Value {
                     },
                     "force_overwrite_conflicts": { "type": "boolean", "description": "Timpa file yang berkonflik (default false)." },
                     "ignore_active_edits": { "type": "boolean", "description": "Abaikan peringatan agent yang masih menulis (default false)." },
+                    "switch_branch": { "type": "boolean", "description": "Pindah ke branch Git milik snapshot sebelum memulihkan (default false)." },
+                    "ignore_branch_mismatch": { "type": "boolean", "description": "Tetap pulihkan file saja walau branch snapshot berbeda dari branch aktif (default false)." },
                     "files": {
                         "type": "array",
                         "items": { "type": "string" },
@@ -708,6 +920,9 @@ pub async fn run() -> Result<()> {
     let mut reader = BufReader::new(tokio::io::stdin()).lines();
     let mut writer = tokio::io::BufWriter::new(tokio::io::stdout());
     let mut server = McpServer::new();
+
+    // Activate Snapback in the background as soon as an MCP client connects.
+    start_auto_watch();
 
     while let Some(line) = reader.next_line().await? {
         let trimmed = line.trim();

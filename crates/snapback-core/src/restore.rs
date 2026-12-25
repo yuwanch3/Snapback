@@ -5,6 +5,7 @@ use crate::db::now_ms;
 use crate::engine::{
     diff_manifests, normalize_client_rel_path, safe_join, Engine,
 };
+use crate::git;
 use crate::summary::{format_time_hms, restore_summary};
 use crate::watcher::is_executable_metadata;
 use crate::CoreError;
@@ -17,11 +18,21 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Details shown when a snapshot belongs to a different Git branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchMismatchInfo {
+    pub current_branch: Option<String>,
+    pub snapshot_branch: String,
+    pub can_switch: bool,
+    pub message: String,
+}
+
 /// Result of planning + executing a restore.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RestoreOutcome {
     Restored(RestoreResult),
     Conflicts(Vec<ConflictFile>),
+    BranchMismatch(BranchMismatchInfo),
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +107,15 @@ fn manifest_map(files: &[SnapshotFileEntry]) -> BTreeMap<String, SnapshotFileEnt
         .collect()
 }
 
+/// Git's internal `.git` metadata is monitored when hidden watching is opted
+/// in, but restore must never overwrite or delete it (that would corrupt the
+/// repository or silently move HEAD).
+pub fn is_git_internal_path(rel_path: &str) -> bool {
+    rel_path
+        .split(['/', '\\'])
+        .any(|segment| segment == ".git")
+}
+
 fn state_matches_entry(state: &DiskState, entry: &SnapshotFileEntry) -> bool {
     match state {
         DiskState::File {
@@ -113,6 +133,19 @@ fn project_root(project_root: &str) -> PathBuf {
     PathBuf::from(project_root)
 }
 
+fn target_branch(
+    engine: &Engine,
+    project_id: &str,
+    target_snapshot_id: i64,
+    scope: &RestoreScope,
+) -> Result<Option<String>, CoreError> {
+    let snapshot = match scope {
+        RestoreScope::UndoRun { run_id } => engine.db.snapshots_for_run(run_id)?.into_iter().next(),
+        _ => engine.db.get_snapshot(project_id, target_snapshot_id)?,
+    };
+    Ok(snapshot.and_then(|snap| snap.git_branch))
+}
+
 pub(crate) fn perform_restore(
     engine: &mut Engine,
     root: &Path,
@@ -120,9 +153,96 @@ pub(crate) fn perform_restore(
     scope: &RestoreScope,
     force_overwrite_conflicts: bool,
     filter_rel_paths: Option<&[PathBuf]>,
+    switch_branch: bool,
+    ignore_branch_mismatch: bool,
 ) -> Result<RestoreOutcome, CoreError> {
     let project = engine.resolve_project(root)?;
     let root_path = project_root(&project.root_path);
+
+    // Branch awareness: restoring files never changes branches implicitly.
+    let snapshot_branch = target_branch(engine, &project.id, target_snapshot_id, scope)?;
+    let status = git::status(&root_path);
+    let mut pre_switch_safety: Option<Snapshot> = None;
+    if status.is_repo {
+        if let Some(snapshot_branch) = &snapshot_branch {
+            let differs = if status.detached {
+                true
+            } else {
+                status.current_branch.as_deref() != Some(snapshot_branch.as_str())
+            };
+            if differs {
+                let branch_exists = status
+                    .branches
+                    .iter()
+                    .any(|branch| branch.name == *snapshot_branch);
+                let can_switch = status.can_manage && branch_exists;
+                if switch_branch {
+                    if !status.can_manage {
+                        return Err(CoreError::Invalid(
+                            "tidak bisa berpindah branch karena folder proyek bukan root repositori Git"
+                                .into(),
+                        ));
+                    }
+                    if !branch_exists {
+                        return Err(CoreError::Invalid(format!(
+                            "branch '{snapshot_branch}' dari snapshot sudah tidak ada di repositori"
+                        )));
+                    }
+                    // Preserve the pre-switch state (files + branch) before
+                    // asking Git to change branches.
+                    let safety = engine
+                        .create_snapshot(
+                            &project.id,
+                            &root_path,
+                            "safety",
+                            None,
+                            None,
+                            true,
+                            true,
+                            None,
+                        )?
+                        .ok_or_else(|| CoreError::Invalid("gagal membuat safety backup".into()))?;
+                    let after_status = git::switch_branch(&root_path, snapshot_branch)?;
+                    let _ = engine.record_branch_observation_diff(
+                        &project.id,
+                        &status,
+                        &after_status,
+                        "restore",
+                    )?;
+                    pre_switch_safety = Some(safety);
+                } else if !ignore_branch_mismatch {
+                    let current_label = if status.detached {
+                        "detached HEAD".to_string()
+                    } else {
+                        status
+                            .current_branch
+                            .clone()
+                            .unwrap_or_else(|| "(tanpa branch)".to_string())
+                    };
+                    let mut message = format!(
+                        "Snapshot ini dibuat di branch '{snapshot_branch}', sedangkan branch aktif sekarang '{current_label}'."
+                    );
+                    if can_switch {
+                        message.push_str(
+                            " Pulihkan file saja, atau pindah ke branch snapshot lalu pulihkan.",
+                        );
+                    } else if !status.can_manage {
+                        message.push_str(" Folder proyek ini bukan root repositori Git, jadi Snapback tidak dapat memindahkan branch.");
+                    } else {
+                        message.push_str(&format!(
+                            " Branch '{snapshot_branch}' sudah tidak ada, jadi hanya restore file yang tersedia."
+                        ));
+                    }
+                    return Ok(RestoreOutcome::BranchMismatch(BranchMismatchInfo {
+                        current_branch: status.current_branch,
+                        snapshot_branch: snapshot_branch.clone(),
+                        can_switch,
+                        message,
+                    }));
+                }
+            }
+        }
+    }
 
     let plan = match scope {
         RestoreScope::FullProject => {
@@ -145,7 +265,37 @@ pub(crate) fn perform_restore(
 
     if plan.ops.is_empty() {
         let summary = restore_summary(&time_text, 0, 0, skipped.len());
-        let message = build_ai_message(&plan, &summary, &[], &[], &skipped);
+        let mut message = build_ai_message(&plan, &summary, &[], &[], &skipped);
+        let mut post_id = None;
+        if let Some(safety) = &pre_switch_safety {
+            if let Some(branch) = &snapshot_branch {
+                message.push_str(&format!(
+                    "\nBranch Git sudah dipindahkan ke '{branch}' sebelum pemulihan."
+                ));
+            }
+            if let Ok(Some(post)) = engine.create_snapshot(
+                &project.id,
+                &root_path,
+                "restore",
+                None,
+                None,
+                false,
+                true,
+                Some(&summary),
+            ) {
+                post_id = Some(post.id);
+            }
+            return Ok(RestoreOutcome::Restored(RestoreResult {
+                snapshot_id: plan.reference_snapshot_id,
+                restored_files: Vec::new(),
+                deleted_files: Vec::new(),
+                skipped_files: skipped,
+                safety_backup_id: Some(safety.id),
+                post_restore_snapshot_id: post_id,
+                summary,
+                message_for_ai: message,
+            }));
+        }
         return Ok(RestoreOutcome::Restored(RestoreResult {
             snapshot_id: plan.reference_snapshot_id,
             restored_files: Vec::new(),
@@ -160,18 +310,22 @@ pub(crate) fn perform_restore(
 
     // Mandatory safety backup: snapshot the current disk state before touching
     // anything. If this fails, the restore is aborted.
-    let safety = engine
-        .create_snapshot(
-            &project.id,
-            &root_path,
-            "safety",
-            None,
-            None,
-            true,
-            true,
-            None,
-        )?
-        .ok_or_else(|| CoreError::Invalid("gagal membuat safety backup".into()))?;
+    let switched_branch = pre_switch_safety.is_some();
+    let safety = match pre_switch_safety {
+        Some(safety) => safety,
+        None => engine
+            .create_snapshot(
+                &project.id,
+                &root_path,
+                "safety",
+                None,
+                None,
+                true,
+                true,
+                None,
+            )?
+            .ok_or_else(|| CoreError::Invalid("gagal membuat safety backup".into()))?,
+    };
 
     let blobs = engine.blob_store(&project.id)?;
     let trash_ts = now_ms();
@@ -213,7 +367,14 @@ pub(crate) fn perform_restore(
         true,
         Some(&summary),
     )?;
-    let message = build_ai_message(&plan, &summary, &restored_files, &deleted_files, &skipped);
+    let mut message = build_ai_message(&plan, &summary, &restored_files, &deleted_files, &skipped);
+    if let Some(branch) = &snapshot_branch {
+        if switched_branch {
+            message.push_str(&format!(
+                "\nBranch Git sudah dipindahkan ke '{branch}' sebelum pemulihan."
+            ));
+        }
+    }
 
     Ok(RestoreOutcome::Restored(RestoreResult {
         snapshot_id: plan.reference_snapshot_id,
@@ -249,6 +410,10 @@ fn plan_full(
         if state_matches_entry(&state, entry) {
             continue;
         }
+        if is_git_internal_path(rel) {
+            skipped.push(rel.clone());
+            continue;
+        }
         // A path occupied by a directory cannot be replaced by a file safely.
         if matches!(state, DiskState::NotRegularFile) {
             skipped.push(rel.clone());
@@ -270,10 +435,16 @@ fn plan_full(
         let state = disk_state(&root.join(&entry.rel_path))?;
         match state {
             DiskState::Missing => {}
-            DiskState::File { .. } => ops.push(PlannedOp {
-                rel_path: entry.rel_path.clone(),
-                kind: OpKind::Delete,
-            }),
+            DiskState::File { .. } => {
+                if is_git_internal_path(&entry.rel_path) {
+                    skipped.push(entry.rel_path.clone());
+                } else {
+                    ops.push(PlannedOp {
+                        rel_path: entry.rel_path.clone(),
+                        kind: OpKind::Delete,
+                    })
+                }
+            }
             DiskState::Symlink | DiskState::NotRegularFile => skipped.push(entry.rel_path.clone()),
         }
     }
@@ -321,6 +492,10 @@ fn plan_only_files(
     let mut skipped = Vec::new();
 
     for rel in normalized {
+        if is_git_internal_path(&rel) {
+            skipped.push(rel);
+            continue;
+        }
         let state = disk_state(&root.join(&rel))?;
         match target_map.get(&rel) {
             Some(entry) => {
@@ -463,6 +638,9 @@ fn plan_undo_run(
         }
         candidates.retain(|rel, _| allowed.contains(rel));
     }
+
+    // `.git` internals are monitored but never part of an undo operation.
+    candidates.retain(|rel, _| !is_git_internal_path(rel));
 
     let mut ops = Vec::new();
     let mut conflicts = Vec::new();

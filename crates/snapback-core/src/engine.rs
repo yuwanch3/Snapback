@@ -3,14 +3,16 @@
 
 use crate::config::EngineConfig;
 use crate::db::{now_ms, Db};
+use crate::git::{self, BranchObservation, PendingBranchEvent};
 use crate::restore::{self, RestoreOutcome};
 use crate::storage::BlobStore;
 use crate::summary::generate_summary;
-use crate::watcher::{is_executable_metadata, scan_project};
+use crate::watcher::{is_executable_metadata, scan_project_with};
 use crate::{gc, CoreError};
 use snapback_protocol::{
-    FileChange, FileChangeKind, FileDiff, GcStats, ProjectInfo, RestoreResult, RestoreScope,
-    RunInfo, Snapshot, SnapshotDiff, SnapshotFileEntry,
+    BranchEvent, FileChange, FileChangeKind, FileDiff, GcStats, GitStatus, ProjectInfo,
+    RestoreResult, RestoreScope, RunInfo, Snapshot, SnapshotDiff, SnapshotFileEntry,
+    SnapshotPurgeResult,
 };
 use similar::TextDiff;
 use std::collections::{BTreeMap, BTreeSet};
@@ -252,7 +254,14 @@ impl Engine {
     }
 
     pub fn list_projects(&self) -> Result<Vec<ProjectInfo>, CoreError> {
-        let projects = self.db.list_projects()?;
+        self.list_projects_with_deleted(false)
+    }
+
+    pub fn list_projects_with_deleted(
+        &self,
+        include_deleted: bool,
+    ) -> Result<Vec<ProjectInfo>, CoreError> {
+        let projects = self.db.list_projects_with_deleted(include_deleted)?;
         let mut out = Vec::with_capacity(projects.len());
         for project in projects {
             out.push(self.hydrate_project(project)?);
@@ -267,14 +276,64 @@ impl Engine {
         }
     }
 
+    /// Remove a project from Snapback. Soft removal keeps its history in the
+    /// trash; permanent removal also drops stored snapshots/blobs. The user's
+    /// project folder is never deleted.
+    pub fn remove_project(
+        &mut self,
+        root: &Path,
+        permanent: bool,
+    ) -> Result<ProjectInfo, CoreError> {
+        let key = root_key(root);
+        let project = self
+            .db
+            .remove_project(&key, permanent)?
+            .ok_or_else(|| CoreError::ProjectNotFound(key.clone()))?;
+        if permanent {
+            let project_dir = self.data_dir.join("projects").join(&project.id);
+            let _ = fs::remove_dir_all(project_dir);
+            let _ = fs::remove_dir_all(self.data_dir.join("trash").join(&project.id));
+        }
+        Ok(project)
+    }
+
+    /// Recover a project that was removed from Snapback (soft delete).
+    pub fn restore_project(&mut self, root: &Path) -> Result<ProjectInfo, CoreError> {
+        let key = root_key(root);
+        let project = self
+            .db
+            .restore_project(&key)?
+            .ok_or_else(|| CoreError::ProjectNotFound(key.clone()))?;
+        self.hydrate_project(project)
+    }
+
+    /// Opt a project in/out of watching hidden files and folders (`.git`,
+    /// `.github`, `.vscode`, ...). Off by default.
+    pub fn set_watch_hidden(
+        &mut self,
+        root: &Path,
+        enabled: bool,
+    ) -> Result<ProjectInfo, CoreError> {
+        let project = self.resolve_project(root)?;
+        if !self.db.set_project_watch_hidden(&project.id, enabled)? {
+            return Err(CoreError::ProjectNotFound(project.root_path));
+        }
+        let updated = self
+            .db
+            .get_project_by_id(&project.id)?
+            .ok_or_else(|| CoreError::ProjectNotFound(project.root_path.clone()))?;
+        self.hydrate_project(updated)
+    }
+
     // ------------------------------------------------------------------ snapshots
 
     fn build_manifest(
         &self,
         blobs: &BlobStore,
         root: &Path,
+        include_hidden: bool,
     ) -> Result<Vec<SnapshotFileEntry>, CoreError> {
-        let scanned = scan_project(root, &self.config)?;
+        let scanned = scan_project_with(root, &self.config, include_hidden)?;
         let mut entries = Vec::with_capacity(scanned.len());
         for file in scanned {
             // Re-check that the entry is still a regular file and not a symlink.
@@ -318,7 +377,12 @@ impl Engine {
         summary_override: Option<&str>,
     ) -> Result<Option<Snapshot>, CoreError> {
         let blobs = self.blob_store(project_id)?;
-        let manifest = self.build_manifest(&blobs, root)?;
+        let include_hidden = self
+            .db
+            .get_project_by_id(project_id)?
+            .map(|project| project.watch_hidden)
+            .unwrap_or(false);
+        let manifest = self.build_manifest(&blobs, root, include_hidden)?;
         let previous = self.db.latest_snapshot(project_id)?;
         let previous_files = previous
             .as_ref()
@@ -334,6 +398,10 @@ impl Engine {
             Some(text) => text.to_string(),
             None => generate_summary(&changes),
         };
+        let (git_branch, git_head) = match git::snapshot_ref(root) {
+            Some((branch, head)) => (branch, head),
+            None => (None, None),
+        };
         let created = self.db.insert_snapshot(
             project_id,
             run_id,
@@ -344,6 +412,8 @@ impl Engine {
             changes.len() as u64,
             is_safety_backup,
             &manifest,
+            git_branch.as_deref(),
+            git_head.as_deref(),
         )?;
         let mut snapshot = created;
         snapshot.changes = changes;
@@ -410,7 +480,7 @@ impl Engine {
         };
 
         let blobs = self.blob_store(project_id)?;
-        let manifest = self.build_manifest(&blobs, &root)?;
+        let manifest = self.build_manifest(&blobs, &root, project.watch_hidden)?;
         let previous = self.db.latest_snapshot(project_id)?;
         let previous_files = previous.as_ref().map(|s| s.files.as_slice()).unwrap_or(&[]);
         let changes = diff_manifests(previous_files, &manifest);
@@ -418,6 +488,10 @@ impl Engine {
             return Ok(None);
         }
         let summary = generate_summary(&changes);
+        let (git_branch, git_head) = match git::snapshot_ref(&root) {
+            Some((branch, head)) => (branch, head),
+            None => (None, None),
+        };
         let mut snapshot = self.db.insert_snapshot(
             project_id,
             run_id.as_deref(),
@@ -428,6 +502,8 @@ impl Engine {
             changes.len() as u64,
             false,
             &manifest,
+            git_branch.as_deref(),
+            git_head.as_deref(),
         )?;
         snapshot.changes = changes;
         Ok(Some(snapshot))
@@ -511,6 +587,97 @@ impl Engine {
             return Err(CoreError::SnapshotNotFound(snapshot_id));
         }
         self.snapshot_with_changes(&project.id, snapshot_id)
+    }
+
+    /// Move a snapshot to Snapback's trash. The snapshot disappears from the
+    /// normal timeline but remains recoverable.
+    pub fn trash_snapshot(
+        &mut self,
+        root: &Path,
+        snapshot_id: i64,
+    ) -> Result<Snapshot, CoreError> {
+        let project = self.resolve_project(root)?;
+        if !self.db.trash_snapshot(&project.id, snapshot_id)? {
+            return Err(CoreError::SnapshotNotFound(snapshot_id));
+        }
+        self.snapshot_any_with_changes(&project.id, snapshot_id)
+    }
+
+    pub fn list_trashed_snapshots(
+        &self,
+        root: &Path,
+        limit: usize,
+    ) -> Result<Vec<Snapshot>, CoreError> {
+        let project = self.resolve_project(root)?;
+        let mut snaps = self.db.list_trashed_snapshots(&project.id, limit)?;
+        for snap in snaps.iter_mut() {
+            let previous = self
+                .db
+                .previous_snapshot(&project.id, snap.created_at, snap.id)?;
+            let previous_files = previous
+                .as_ref()
+                .map(|s| s.files.as_slice())
+                .unwrap_or(&[]);
+            snap.changes = diff_manifests(previous_files, &snap.files);
+        }
+        Ok(snaps)
+    }
+
+    pub fn restore_trashed_snapshot(
+        &mut self,
+        root: &Path,
+        snapshot_id: i64,
+    ) -> Result<Snapshot, CoreError> {
+        let project = self.resolve_project(root)?;
+        if !self.db.restore_trashed_snapshot(&project.id, snapshot_id)? {
+            return Err(CoreError::Invalid(format!(
+                "snapshot #{snapshot_id} tidak ada di sampah"
+            )));
+        }
+        self.snapshot_any_with_changes(&project.id, snapshot_id)
+    }
+
+    /// Permanently delete a trashed snapshot and immediately sweep blobs that
+    /// are no longer referenced by any remaining snapshot (including trash).
+    pub fn purge_snapshot(
+        &mut self,
+        root: &Path,
+        snapshot_id: i64,
+    ) -> Result<SnapshotPurgeResult, CoreError> {
+        let project = self.resolve_project(root)?;
+        if self.db.get_snapshot_any(&project.id, snapshot_id)?.is_none() {
+            return Err(CoreError::SnapshotNotFound(snapshot_id));
+        }
+        if !self.db.purge_snapshot(&project.id, snapshot_id)? {
+            return Err(CoreError::SnapshotNotFound(snapshot_id));
+        }
+        let (blobs_deleted, bytes_reclaimed) =
+            gc::cleanup_orphan_blobs(self, Some(&project.id))?;
+        Ok(SnapshotPurgeResult {
+            snapshot_id,
+            blobs_deleted,
+            bytes_reclaimed,
+        })
+    }
+
+    fn snapshot_any_with_changes(
+        &self,
+        project_id: &str,
+        snapshot_id: i64,
+    ) -> Result<Snapshot, CoreError> {
+        let mut snapshot = self
+            .db
+            .get_snapshot_any(project_id, snapshot_id)?
+            .ok_or(CoreError::SnapshotNotFound(snapshot_id))?;
+        let previous = self
+            .db
+            .previous_snapshot(project_id, snapshot.created_at, snapshot.id)?;
+        let previous_files = previous
+            .as_ref()
+            .map(|s| s.files.as_slice())
+            .unwrap_or(&[]);
+        snapshot.changes = diff_manifests(previous_files, &snapshot.files);
+        Ok(snapshot)
     }
 
     /// Human-readable line diff of every file changed by `snapshot_id`
@@ -693,6 +860,125 @@ impl Engine {
         Ok(runs)
     }
 
+    // ------------------------------------------------------------------ git branches
+
+    /// Current Git branch state. Registers the project if needed so branch
+    /// events can be attributed to it.
+    pub fn list_branches(&mut self, root: &Path) -> Result<GitStatus, CoreError> {
+        let project = self.ensure_project(root)?;
+        let canonical = PathBuf::from(&project.root_path);
+        Ok(git::status(&canonical))
+    }
+
+    pub fn create_branch(
+        &mut self,
+        root: &Path,
+        name: &str,
+        switch: bool,
+    ) -> Result<(GitStatus, Vec<BranchEvent>), CoreError> {
+        let project = self.ensure_project(root)?;
+        let canonical = PathBuf::from(&project.root_path);
+        let before = git::status(&canonical);
+        let after = git::create_branch(&canonical, name, switch)?;
+        let events = self.record_branch_observation_diff(&project.id, &before, &after, "snapback")?;
+        Ok((after, events))
+    }
+
+    pub fn switch_branch(
+        &mut self,
+        root: &Path,
+        name: &str,
+    ) -> Result<(GitStatus, Vec<BranchEvent>), CoreError> {
+        let project = self.ensure_project(root)?;
+        let canonical = PathBuf::from(&project.root_path);
+        let before = git::status(&canonical);
+        let after = git::switch_branch(&canonical, name)?;
+        let events = self.record_branch_observation_diff(&project.id, &before, &after, "snapback")?;
+        Ok((after, events))
+    }
+
+    pub fn delete_branch(
+        &mut self,
+        root: &Path,
+        name: &str,
+    ) -> Result<(GitStatus, Vec<BranchEvent>), CoreError> {
+        let project = self.ensure_project(root)?;
+        let canonical = PathBuf::from(&project.root_path);
+        let before = git::status(&canonical);
+        let after = git::delete_branch(&canonical, name)?;
+        let events = self.record_branch_observation_diff(&project.id, &before, &after, "snapback")?;
+        Ok((after, events))
+    }
+
+    pub fn list_branch_events(
+        &self,
+        root: &Path,
+        limit: usize,
+    ) -> Result<Vec<BranchEvent>, CoreError> {
+        let project = self.resolve_project(root)?;
+        self.db.list_branch_events(&project.id, limit)
+    }
+
+    pub(crate) fn record_branch_observation_diff(
+        &mut self,
+        project_id: &str,
+        before: &GitStatus,
+        after: &GitStatus,
+        source: &str,
+    ) -> Result<Vec<BranchEvent>, CoreError> {
+        let before_obs = BranchObservation::from_status(before);
+        let after_obs = BranchObservation::from_status(after);
+        let pending = git::diff_observations(Some(&before_obs), &after_obs);
+        self.record_branch_events(project_id, &pending, source)
+    }
+
+    /// Persist detected branch-only actions, attributing them to the single
+    /// active run when one is in flight.
+    pub fn record_branch_events(
+        &mut self,
+        project_id: &str,
+        pending: &[PendingBranchEvent],
+        source: &str,
+    ) -> Result<Vec<BranchEvent>, CoreError> {
+        if pending.is_empty() {
+            return Ok(Vec::new());
+        }
+        let active = self.db.list_active_runs(project_id)?;
+        let run_id = if active.len() == 1 {
+            Some(active[0].id.as_str())
+        } else {
+            None
+        };
+        let mut recorded = Vec::with_capacity(pending.len());
+        for item in pending {
+            let event = self.db.insert_branch_event(
+                project_id,
+                run_id,
+                now_ms(),
+                item.kind,
+                &item.branch,
+                item.previous_branch.as_deref(),
+                source,
+                &item.summary,
+            )?;
+            recorded.push(event);
+        }
+        Ok(recorded)
+    }
+
+    /// Record branch events detected by the background monitor. Returns the
+    /// pending events unrecorded if the project vanished.
+    pub fn record_observed_branch_change(
+        &mut self,
+        project_id: &str,
+        previous: &BranchObservation,
+        current: &BranchObservation,
+        source: &str,
+    ) -> Result<Vec<BranchEvent>, CoreError> {
+        let pending = git::diff_observations(Some(previous), current);
+        self.record_branch_events(project_id, &pending, source)
+    }
+
     // ------------------------------------------------------------------ restore / gc
 
     pub fn restore(
@@ -721,6 +1007,29 @@ impl Engine {
         force_overwrite_conflicts: bool,
         filter_rel_paths: Option<&[PathBuf]>,
     ) -> Result<RestoreOutcome, CoreError> {
+        self.restore_with_options(
+            root,
+            target_snapshot_id,
+            scope,
+            force_overwrite_conflicts,
+            filter_rel_paths,
+            false,
+            false,
+        )
+    }
+
+    /// Full restore entry point with explicit Git branch handling.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_with_options(
+        &mut self,
+        root: &Path,
+        target_snapshot_id: i64,
+        scope: &RestoreScope,
+        force_overwrite_conflicts: bool,
+        filter_rel_paths: Option<&[PathBuf]>,
+        switch_branch: bool,
+        ignore_branch_mismatch: bool,
+    ) -> Result<RestoreOutcome, CoreError> {
         restore::perform_restore(
             self,
             root,
@@ -728,6 +1037,8 @@ impl Engine {
             scope,
             force_overwrite_conflicts,
             filter_rel_paths,
+            switch_branch,
+            ignore_branch_mismatch,
         )
     }
 

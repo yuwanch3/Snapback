@@ -10,8 +10,9 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use snapback_daemon::{ensure_daemon_running, request_auto, request_once};
 use snapback_protocol::{
-    ConflictFile, DaemonEvent, DaemonRequest, DaemonResponse, GcStats, ProjectInfo, RestoreResult,
-    RestoreScope, RunInfo, Snapshot, SnapshotDiff,
+    BranchEvent, ConflictFile, DaemonEvent, DaemonRequest, DaemonResponse, GcStats, GitStatus,
+    ProjectInfo, RestoreResult, RestoreScope, RunInfo, Snapshot, SnapshotDiff,
+    SnapshotPurgeResult,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -24,13 +25,26 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 
 /// Clients supported by `snapback mcp-config`; kept in sync with the CLI.
-const MCP_CLIENTS: [(&str, &str); 6] = [
+const MCP_CLIENTS: [(&str, &str); 19] = [
     ("claude-desktop", "Claude Desktop"),
     ("claude-code", "Claude Code"),
     ("opencode", "OpenCode"),
     ("cursor", "Cursor"),
     ("windsurf", "Windsurf"),
-    ("codex", "Codex CLI"),
+    ("codex", "Codex / ChatGPT Desktop"),
+    ("hermes", "Hermes Agent"),
+    ("openclaw", "OpenClaw"),
+    ("gemini-cli", "Gemini CLI"),
+    ("antigravity", "Google Antigravity (Desktop / CLI)"),
+    ("qwen-code", "Qwen Code"),
+    ("vscode-copilot", "VS Code / GitHub Copilot"),
+    ("cline", "Cline"),
+    ("kilo-code", "Kilo Code"),
+    ("zed", "Zed"),
+    ("lm-studio", "LM Studio"),
+    ("kiro", "Kiro"),
+    ("factory-droid", "Factory Droid"),
+    ("goose", "Goose"),
 ];
 
 struct BridgeState {
@@ -65,6 +79,7 @@ fn daemon_data<T: DeserializeOwned>(request: DaemonRequest) -> Result<T, String>
         Ok(DaemonResponse::ActiveEditWarning { .. }) => {
             Err("daemon meminta konfirmasi edit aktif".to_string())
         }
+        Ok(DaemonResponse::BranchMismatch { message, .. }) => Err(message),
         Err(err) => Err(err.to_string()),
     }
 }
@@ -84,6 +99,12 @@ enum RestoreReply {
     Ok { result: RestoreResult },
     Conflict { conflicts: Vec<ConflictFile> },
     ActiveEditWarning { last_activity_ms: u64 },
+    BranchMismatch {
+        current_branch: Option<String>,
+        snapshot_branch: String,
+        can_switch: bool,
+        message: String,
+    },
 }
 
 #[tauri::command]
@@ -92,7 +113,9 @@ async fn bootstrap(app: AppHandle) -> Result<BootstrapInfo, String> {
     let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
     let version = app.package_info().version.to_string();
     blocking(move || {
-        let projects: Vec<ProjectInfo> = daemon_data(DaemonRequest::ListProjects)?;
+        let projects: Vec<ProjectInfo> = daemon_data(DaemonRequest::ListProjects {
+            include_deleted: false,
+        })?;
         let data_dir = snapback_core::resolve_data_dir().to_string_lossy().into_owned();
         Ok(BootstrapInfo {
             version,
@@ -105,8 +128,37 @@ async fn bootstrap(app: AppHandle) -> Result<BootstrapInfo, String> {
 }
 
 #[tauri::command]
-async fn list_projects() -> Result<Vec<ProjectInfo>, String> {
-    blocking(|| daemon_data(DaemonRequest::ListProjects)).await
+async fn list_projects(include_deleted: Option<bool>) -> Result<Vec<ProjectInfo>, String> {
+    blocking(move || {
+        daemon_data(DaemonRequest::ListProjects {
+            include_deleted: include_deleted.unwrap_or(false),
+        })
+    })
+    .await
+}
+
+/// Remove a project from Snapback (soft trash or permanent history purge).
+/// Never touches the user's project folder.
+#[tauri::command]
+async fn remove_project(root_path: String, permanent: Option<bool>) -> Result<Value, String> {
+    blocking(move || {
+        let removed: Value = daemon_data(DaemonRequest::RemoveProject {
+            root_path: PathBuf::from(root_path),
+            permanent: permanent.unwrap_or(false),
+        })?;
+        Ok(removed)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn restore_project(root_path: String) -> Result<ProjectInfo, String> {
+    blocking(move || {
+        daemon_data(DaemonRequest::RestoreProject {
+            root_path: PathBuf::from(root_path),
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -124,6 +176,29 @@ async fn watch_project(root_path: String) -> Result<ProjectInfo, String> {
     blocking(move || {
         daemon_data(DaemonRequest::WatchProject {
             root_path: PathBuf::from(root_path),
+        })
+    })
+    .await
+}
+
+/// Re-establish the watcher, capture missed changes and refresh branch state.
+#[tauri::command]
+async fn refresh_watch(root_path: String) -> Result<ProjectInfo, String> {
+    blocking(move || {
+        daemon_data(DaemonRequest::RefreshWatch {
+            root_path: PathBuf::from(root_path),
+        })
+    })
+    .await
+}
+
+/// Opt in/out of watching hidden files/folders (default off).
+#[tauri::command]
+async fn set_watch_hidden(root_path: String, enabled: bool) -> Result<ProjectInfo, String> {
+    blocking(move || {
+        daemon_data(DaemonRequest::SetWatchHidden {
+            root_path: PathBuf::from(root_path),
+            enabled,
         })
     })
     .await
@@ -212,6 +287,114 @@ async fn set_snapshot_label(
 }
 
 #[tauri::command]
+async fn trash_snapshot(root_path: String, snapshot_id: i64) -> Result<Snapshot, String> {
+    blocking(move || {
+        daemon_data(DaemonRequest::TrashSnapshot {
+            root_path: PathBuf::from(root_path),
+            snapshot_id,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_trashed_snapshots(
+    root_path: String,
+    limit: Option<usize>,
+) -> Result<Vec<Snapshot>, String> {
+    blocking(move || {
+        daemon_data(DaemonRequest::ListTrashedSnapshots {
+            root_path: PathBuf::from(root_path),
+            limit: limit.unwrap_or(100),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn restore_trashed_snapshot(root_path: String, snapshot_id: i64) -> Result<Snapshot, String> {
+    blocking(move || {
+        daemon_data(DaemonRequest::RestoreTrashedSnapshot {
+            root_path: PathBuf::from(root_path),
+            snapshot_id,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn purge_snapshot(
+    root_path: String,
+    snapshot_id: i64,
+) -> Result<SnapshotPurgeResult, String> {
+    blocking(move || {
+        daemon_data(DaemonRequest::PurgeSnapshot {
+            root_path: PathBuf::from(root_path),
+            snapshot_id,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_branches(root_path: String) -> Result<GitStatus, String> {
+    blocking(move || {
+        daemon_data(DaemonRequest::ListBranches {
+            root_path: PathBuf::from(root_path),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn create_branch(root_path: String, name: String, switch: Option<bool>) -> Result<GitStatus, String> {
+    blocking(move || {
+        daemon_data(DaemonRequest::CreateBranch {
+            root_path: PathBuf::from(root_path),
+            name,
+            switch: switch.unwrap_or(true),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn switch_branch(root_path: String, name: String) -> Result<GitStatus, String> {
+    blocking(move || {
+        daemon_data(DaemonRequest::SwitchBranch {
+            root_path: PathBuf::from(root_path),
+            name,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_branch(root_path: String, name: String) -> Result<GitStatus, String> {
+    blocking(move || {
+        daemon_data(DaemonRequest::DeleteBranch {
+            root_path: PathBuf::from(root_path),
+            name,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_branch_events(
+    root_path: String,
+    limit: Option<usize>,
+) -> Result<Vec<BranchEvent>, String> {
+    blocking(move || {
+        daemon_data(DaemonRequest::ListBranchEvents {
+            root_path: PathBuf::from(root_path),
+            limit: limit.unwrap_or(100),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
 async fn create_checkpoint(root_path: String, label: Option<String>) -> Result<Snapshot, String> {
     blocking(move || {
         daemon_data(DaemonRequest::CreateCheckpoint {
@@ -234,6 +417,8 @@ async fn restore(
     force: bool,
     ignore_active: bool,
     filter_rel_paths: Option<Vec<String>>,
+    switch_branch: Option<bool>,
+    ignore_branch_mismatch: Option<bool>,
 ) -> Result<RestoreReply, String> {
     blocking(move || {
         let request = DaemonRequest::Restore {
@@ -244,6 +429,8 @@ async fn restore(
             ignore_active_edits: ignore_active,
             filter_rel_paths: filter_rel_paths
                 .map(|paths| paths.into_iter().map(PathBuf::from).collect()),
+            switch_branch: switch_branch.unwrap_or(false),
+            ignore_branch_mismatch: ignore_branch_mismatch.unwrap_or(false),
         };
         match request_auto(&request) {
             Ok(DaemonResponse::Ok { data }) => {
@@ -255,6 +442,17 @@ async fn restore(
             Ok(DaemonResponse::ActiveEditWarning { last_activity_ms }) => {
                 Ok(RestoreReply::ActiveEditWarning { last_activity_ms })
             }
+            Ok(DaemonResponse::BranchMismatch {
+                current_branch,
+                snapshot_branch,
+                can_switch,
+                message,
+            }) => Ok(RestoreReply::BranchMismatch {
+                current_branch,
+                snapshot_branch,
+                can_switch,
+                message,
+            }),
             Ok(DaemonResponse::Err { message }) => Err(message),
             Err(err) => Err(err.to_string()),
         }
@@ -461,6 +659,51 @@ async fn hide_to_tray(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+fn hidden_start_requested() -> bool {
+    std::env::args().any(|arg| arg == "--hidden" || arg == "--minimized")
+}
+
+/// Enable launch-at-login once on first run (default enabled after install).
+/// A marker in the data dir records the one-time default so an explicit user
+/// choice to disable autostart in Settings is never overridden on next launch.
+fn ensure_default_autostart(app: &tauri::App) {
+    use tauri_plugin_autostart::ManagerExt;
+    let data_dir = snapback_core::resolve_data_dir();
+    let marker = data_dir.join("autostart-default-v1");
+    if marker.exists() {
+        return;
+    }
+    let manager = app.autolaunch();
+    if !manager.is_enabled().unwrap_or(false) {
+        if let Err(err) = manager.enable() {
+            eprintln!("[snapback] gagal mengaktifkan autostart bawaan: {err}");
+            return;
+        }
+    }
+    if let Err(err) = std::fs::create_dir_all(&data_dir) {
+        eprintln!("[snapback] gagal menyiapkan folder data untuk penanda autostart: {err}");
+        return;
+    }
+    if let Err(err) = std::fs::write(&marker, b"enabled\n") {
+        eprintln!("[snapback] gagal menulis penanda autostart: {err}");
+    }
+}
+
+/// Warm up `snapbackd` off the UI thread so a hidden/tray launch (for example
+/// at login) is already watching and recording before any window is shown.
+fn start_background_daemon_bootstrap() {
+    let spawned = std::thread::Builder::new()
+        .name("snapback-daemon-bootstrap".to_string())
+        .spawn(|| {
+            if let Err(err) = ensure_daemon_running() {
+                eprintln!("[snapback] gagal memulai daemon latar: {err}");
+            }
+        });
+    if let Err(err) = spawned {
+        eprintln!("[snapback] gagal membuat thread bootstrap daemon: {err}");
+    }
+}
+
 #[tauri::command]
 async fn open_data_dir() -> Result<(), String> {
     blocking(|| {
@@ -646,32 +889,53 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None::<Vec<&str>>,
+            Some(vec!["--hidden"]),
         ))
         .setup(|app| {
             ensure_daemon_env();
+            ensure_default_autostart(app);
+            let start_hidden = hidden_start_requested();
             let stop_events = start_event_bridge(app.handle().clone());
             app.manage(BridgeState { stop_events });
             if let Err(err) = build_tray(app) {
                 eprintln!("[snapback] ikon tray tidak tersedia: {err}");
             }
             attach_window_handlers(app);
+            if start_hidden {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
+            start_background_daemon_bootstrap();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             bootstrap,
             list_projects,
+            remove_project,
+            restore_project,
             ensure_project,
             watch_project,
+            refresh_watch,
+            set_watch_hidden,
             unwatch_project,
             list_snapshots,
+            list_trashed_snapshots,
             list_runs,
             snapshot_diff,
             set_snapshot_pinned,
             set_snapshot_label,
+            trash_snapshot,
+            restore_trashed_snapshot,
+            purge_snapshot,
             create_checkpoint,
             restore,
             gc,
+            list_branches,
+            create_branch,
+            switch_branch,
+            delete_branch,
+            list_branch_events,
             mcp_plan,
             mcp_install,
             set_autostart,

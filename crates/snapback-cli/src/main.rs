@@ -6,8 +6,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde::de::DeserializeOwned;
 use snapback_daemon::{request_auto, run_daemon};
 use snapback_protocol::{
-    ConflictFile, DaemonRequest, DaemonResponse, FileChangeKind, GcStats, ProjectInfo,
-    RestoreResult, RestoreScope, RunInfo, Snapshot, SnapshotDiff,
+    BranchEvent, ConflictFile, DaemonRequest, DaemonResponse, FileChangeKind, GcStats, GitStatus,
+    ProjectInfo, RestoreResult, RestoreScope, RunInfo, Snapshot, SnapshotDiff,
 };
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -42,6 +42,15 @@ enum Commands {
     Watch {
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Ikut pantau file/folder tersembunyi (mis. .git, .github, .vscode)
+        #[arg(long, conflicts_with = "no_hidden")]
+        hidden: bool,
+        /// Matikan pemantauan folder tersembunyi (default)
+        #[arg(long, conflicts_with = "hidden")]
+        no_hidden: bool,
+        /// Segarkan pemantauan: pasang ulang watcher dan rekam perubahan yang terlewat
+        #[arg(long)]
+        refresh: bool,
     },
     /// Berhenti memantau folder project
     Unwatch {
@@ -91,6 +100,37 @@ enum Commands {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
+    /// Hapus checkpoint ke sampah (bisa dipulihkan) atau permanen dengan --permanent --yes
+    Delete {
+        snapshot_id: i64,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Hapus permanen tanpa lewat sampah (wajib disertai --yes)
+        #[arg(long)]
+        permanent: bool,
+        /// Konfirmasi untuk penghapusan permanen
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Kelola sampah checkpoint: daftar, pulihkan, atau hapus permanen
+    Trash {
+        #[command(subcommand)]
+        command: TrashCommands,
+        #[arg(long, default_value = ".", global = true)]
+        path: PathBuf,
+    },
+    /// Lihat, buat, pindah, dan hapus branch Git proyek
+    Branch {
+        #[command(subcommand)]
+        command: BranchCommands,
+        #[arg(long, default_value = ".", global = true)]
+        path: PathBuf,
+    },
+    /// Hapus proyek dari Snapback (file proyek di disk tidak pernah dihapus)
+    Project {
+        #[command(subcommand)]
+        command: ProjectCommands,
+    },
     /// Kembalikan project ke snapshot tertentu (penuh, file terpilih, atau undo 1 run)
     Restore {
         /// ID snapshot tujuan (tidak wajib untuk --run)
@@ -110,6 +150,12 @@ enum Commands {
         /// Abaikan peringatan agent yang masih aktif menulis
         #[arg(long)]
         ignore_active: bool,
+        /// Pindah ke branch Git milik snapshot sebelum memulihkan file
+        #[arg(long)]
+        switch_branch: bool,
+        /// Tetap pulihkan file saja walau branch snapshot berbeda
+        #[arg(long)]
+        ignore_branch: bool,
     },
     /// Tampilkan diff baris untuk sebuah snapshot
     Diff {
@@ -155,7 +201,9 @@ enum Commands {
     Status,
     /// Deteksi / pasang Snapback sebagai MCP server di config AI agent
     McpConfig {
-        /// claude-desktop, claude-code, opencode, cursor, windsurf, codex
+        /// claude-desktop, claude-code, opencode, cursor, windsurf, codex, hermes,
+        /// openclaw, antigravity, gemini-cli, qwen-code, vscode-copilot, cline,
+        /// kilo-code, zed, lm-studio, kiro, factory-droid, goose
         #[arg(long)]
         client: Option<String>,
         /// Tulis perubahan ke file config (default: hanya tampilkan rencana)
@@ -170,6 +218,70 @@ enum Commands {
 enum HookEvent {
     SubagentStart,
     SubagentEnd,
+}
+
+#[derive(Subcommand, Debug)]
+enum TrashCommands {
+    /// Tampilkan checkpoint yang ada di sampah
+    List {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Pulihkan checkpoint dari sampah
+    Restore { snapshot_id: i64 },
+    /// Hapus permanen checkpoint di sampah (tidak bisa dibatalkan)
+    Purge {
+        snapshot_id: i64,
+        /// Konfirmasi penghapusan permanen
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum BranchCommands {
+    /// Tampilkan branch Git dan branch aktif
+    List,
+    /// Buat branch baru (opsional langsung pindah dengan --switch)
+    Create {
+        name: String,
+        #[arg(long)]
+        switch: bool,
+    },
+    /// Pindah ke branch lain
+    Switch { name: String },
+    /// Hapus branch yang sudah di-merge (aman, tanpa force)
+    Delete { name: String },
+    /// Tampilkan riwayat event branch di timeline
+    Events {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ProjectCommands {
+    /// Daftar proyek aktif dan yang ada di sampah
+    List {
+        #[arg(long)]
+        include_trash: bool,
+    },
+    /// Hapus proyek dari Snapback (default: pindah ke sampah, bisa dipulihkan)
+    Remove {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Hapus permanen riwayat proyek di Snapback (folder proyek tetap aman)
+        #[arg(long)]
+        permanent: bool,
+        /// Konfirmasi untuk penghapusan permanen
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Pulihkan proyek yang dihapus dari Snapback
+    Restore {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
 }
 
 #[tokio::main]
@@ -220,7 +332,12 @@ async fn run(cli: Cli) -> Result<i32> {
 
 fn run_sync(command: Commands, json: bool) -> Result<i32> {
     match command {
-        Commands::Watch { path } => cmd_watch(&path, json),
+        Commands::Watch {
+            path,
+            hidden,
+            no_hidden,
+            refresh,
+        } => cmd_watch(&path, hidden, no_hidden, refresh, json),
         Commands::Unwatch { path } => cmd_unwatch(&path, json),
         Commands::List { path, limit } => cmd_list(&path, limit, json),
         Commands::Checkpoint {
@@ -244,6 +361,8 @@ fn run_sync(command: Commands, json: bool) -> Result<i32> {
             run,
             force,
             ignore_active,
+            switch_branch,
+            ignore_branch,
         } => cmd_restore(
             snapshot_id,
             &path,
@@ -251,8 +370,19 @@ fn run_sync(command: Commands, json: bool) -> Result<i32> {
             run,
             force,
             ignore_active,
+            switch_branch,
+            ignore_branch,
             json,
         ),
+        Commands::Delete {
+            snapshot_id,
+            path,
+            permanent,
+            yes,
+        } => cmd_delete(&path, snapshot_id, permanent, yes, json),
+        Commands::Trash { command, path } => cmd_trash(command, &path, json),
+        Commands::Branch { command, path } => cmd_branch(command, &path, json),
+        Commands::Project { command } => cmd_project(command, json),
         Commands::Diff { snapshot_id, path } => cmd_diff(&path, snapshot_id, json),
         Commands::Runs { path, limit } => cmd_runs(&path, limit, json),
         Commands::Run { root, command } => cmd_run(&root, command),
@@ -387,15 +517,56 @@ fn print_status(json: bool, resp: DaemonResponse) -> Result<i32> {
 
 // ---------------------------------------------------------------------- commands
 
-fn cmd_watch(path: &std::path::Path, json: bool) -> Result<i32> {
+fn cmd_watch(
+    path: &std::path::Path,
+    hidden: bool,
+    no_hidden: bool,
+    refresh: bool,
+    json: bool,
+) -> Result<i32> {
     let root = resolve_root(path)?;
-    let project: ProjectInfo = expect_ok(DaemonRequest::WatchProject { root_path: root })?;
+    // EnsureProject registers the folder without starting a watcher so the
+    // hidden-folder preference can be persisted before the watcher spawns.
+    let current: ProjectInfo = expect_ok(DaemonRequest::EnsureProject {
+        root_path: root.clone(),
+    })?;
+    let desired_hidden = if hidden {
+        Some(true)
+    } else if no_hidden {
+        Some(false)
+    } else {
+        None
+    };
+    if let Some(enabled) = desired_hidden {
+        if current.watch_hidden != enabled {
+            let _: ProjectInfo = expect_ok(DaemonRequest::SetWatchHidden {
+                root_path: root.clone(),
+                enabled,
+            })?;
+        }
+    }
+    let project: ProjectInfo = if refresh {
+        expect_ok(DaemonRequest::RefreshWatch { root_path: root })?
+    } else {
+        expect_ok(DaemonRequest::WatchProject { root_path: root })?
+    };
     if json {
         println!("{}", serde_json::to_string_pretty(&project)?);
     } else {
         println!("Memantau: {}", project.root_path);
         println!("  Project : {} ({})", project.name, project.id);
         println!("  Snapshot: {}", project.snapshot_count);
+        println!(
+            "  Folder tersembunyi: {}",
+            if project.watch_hidden {
+                "dipantau (mis. .git, .github, .vscode; isi .git tidak ditimpa saat restore)"
+            } else {
+                "tidak dipantau (default)"
+            }
+        );
+        if refresh {
+            println!("  Pemantauan disegarkan; perubahan yang terlewat sudah diperiksa.");
+        }
     }
     Ok(0)
 }
@@ -447,6 +618,17 @@ fn cmd_checkpoint(
             snapshot.files.len(),
             snapshot.changed_count
         );
+        if let Some(branch) = &snapshot.git_branch {
+            println!(
+                "  Branch : {}{}",
+                branch,
+                snapshot
+                    .git_head
+                    .as_deref()
+                    .map(|sha| format!(" @ {}", &sha[..sha.len().min(7)]))
+                    .unwrap_or_default()
+            );
+        }
     }
     Ok(0)
 }
@@ -555,6 +737,15 @@ fn cmd_list(path: &std::path::Path, limit: usize, json: bool) -> Result<i32> {
         if snapshot.pinned {
             tags.push_str(" [disimpan]");
         }
+        if snapshot.git_branch.is_some() {
+            let branch = snapshot.git_branch.as_deref().unwrap_or("detached");
+            let head = snapshot
+                .git_head
+                .as_deref()
+                .map(|sha| format!("@{}", &sha[..sha.len().min(7)]))
+                .unwrap_or_default();
+            tags.push_str(&format!(" [⎇ {branch}{head}]"));
+        }
         if let Some(label) = snapshot
             .label
             .as_deref()
@@ -661,6 +852,312 @@ fn cmd_runs(path: &std::path::Path, limit: usize, json: bool) -> Result<i32> {
     Ok(0)
 }
 
+fn print_branch_status(status: &GitStatus, json: bool) -> Result<i32> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(status)?);
+        return Ok(0);
+    }
+    if !status.is_repo {
+        println!("Folder proyek ini bukan repositori Git.");
+        return Ok(0);
+    }
+    let current = if status.detached {
+        format!(
+            "(detached @ {})",
+            status
+                .head
+                .as_deref()
+                .map(|h| &h[..h.len().min(7)])
+                .unwrap_or("?")
+        )
+    } else {
+        status
+            .current_branch
+            .clone()
+            .unwrap_or_else(|| "(tanpa branch)".to_string())
+    };
+    println!("Repo Git : {}", status.repo_root.as_deref().unwrap_or("?"));
+    println!("Branch   : {current}");
+    if !status.can_manage {
+        println!("Catatan  : folder proyek bukan root repo; kelola branch hanya baca-saja.");
+    }
+    if status.dirty {
+        println!("Status   : ada perubahan belum di-commit");
+    }
+    if status.branches.is_empty() {
+        println!("Belum ada branch (repositori mungkin belum punya commit).");
+    } else {
+        println!("Branch lokal ({}):", status.branches.len());
+        for branch in &status.branches {
+            println!(
+                "  {} {}{}",
+                if branch.is_current { "*" } else { " " },
+                branch.name,
+                branch
+                    .head
+                    .as_deref()
+                    .map(|h| format!("  {}", &h[..h.len().min(7)]))
+                    .unwrap_or_default()
+            );
+        }
+    }
+    Ok(0)
+}
+
+fn cmd_delete(
+    path: &std::path::Path,
+    snapshot_id: i64,
+    permanent: bool,
+    yes: bool,
+    json: bool,
+) -> Result<i32> {
+    let root = resolve_root(path)?;
+    if permanent {
+        if !yes {
+            bail!(
+                "Penghapusan permanen tidak bisa dibatalkan. Jalankan ulang dengan --yes bila yakin."
+            );
+        }
+        let result: snapback_protocol::SnapshotPurgeResult = expect_ok(DaemonRequest::PurgeSnapshot {
+            root_path: root,
+            snapshot_id,
+        })?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        } else {
+            println!(
+                "Snapshot #{} dihapus permanen ({} blob dibersihkan, {} byte dibebaskan).",
+                result.snapshot_id, result.blobs_deleted, result.bytes_reclaimed
+            );
+        }
+        return Ok(0);
+    }
+    let snapshot: Snapshot = expect_ok(DaemonRequest::TrashSnapshot {
+        root_path: root,
+        snapshot_id,
+    })?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&snapshot)?);
+    } else {
+        println!(
+            "Snapshot #{} dipindahkan ke sampah. Pulihkan dengan `snapback trash restore {}` atau hapus permanen dengan `snapback trash purge {} --yes`.",
+            snapshot.id, snapshot.id, snapshot.id
+        );
+    }
+    Ok(0)
+}
+
+fn cmd_trash(command: TrashCommands, path: &std::path::Path, json: bool) -> Result<i32> {
+    match command {
+        TrashCommands::List { limit } => {
+            let root = resolve_root(path)?;
+            let snapshots: Vec<Snapshot> = expect_ok(DaemonRequest::ListTrashedSnapshots {
+                root_path: root,
+                limit,
+            })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&snapshots)?);
+            } else if snapshots.is_empty() {
+                println!("Sampah kosong.");
+            } else {
+                for snapshot in &snapshots {
+                    println!(
+                        "#{}  dihapus {}  ({})  {}",
+                        snapshot.id,
+                        snapshot
+                            .deleted_at
+                            .map(format_datetime)
+                            .unwrap_or_else(|| "?".to_string()),
+                        snapshot.source,
+                        snapshot.summary
+                    );
+                    if let Some(label) = &snapshot.label {
+                        println!("    Label: {label}");
+                    }
+                }
+            }
+            Ok(0)
+        }
+        TrashCommands::Restore { snapshot_id } => {
+            let root = resolve_root(path)?;
+            let snapshot: Snapshot = expect_ok(DaemonRequest::RestoreTrashedSnapshot {
+                root_path: root,
+                snapshot_id,
+            })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&snapshot)?);
+            } else {
+                println!("Snapshot #{} dipulihkan dari sampah.", snapshot.id);
+            }
+            Ok(0)
+        }
+        TrashCommands::Purge { snapshot_id, yes } => {
+            let root = resolve_root(path)?;
+            if !yes {
+                bail!(
+                    "Penghapusan permanen tidak bisa dibatalkan. Jalankan ulang dengan --yes bila yakin."
+                );
+            }
+            let result: snapback_protocol::SnapshotPurgeResult = expect_ok(DaemonRequest::PurgeSnapshot {
+                root_path: root,
+                snapshot_id,
+            })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!(
+                    "Snapshot #{} dihapus permanen ({} blob dibersihkan, {} byte dibebaskan).",
+                    result.snapshot_id, result.blobs_deleted, result.bytes_reclaimed
+                );
+            }
+            Ok(0)
+        }
+    }
+}
+
+fn cmd_branch(command: BranchCommands, path: &std::path::Path, json: bool) -> Result<i32> {
+    let root = resolve_root(path)?;
+    match command {
+        BranchCommands::List => {
+            let status: GitStatus = expect_ok(DaemonRequest::ListBranches { root_path: root })?;
+            print_branch_status(&status, json)
+        }
+        BranchCommands::Create { name, switch } => {
+            let status: GitStatus = expect_ok(DaemonRequest::CreateBranch {
+                root_path: root,
+                name,
+                switch,
+            })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&status)?);
+            } else {
+                println!(
+                    "Branch berhasil dibuat{}. Sekarang di: {}",
+                    if switch { " dan dipilih" } else { "" },
+                    status
+                        .current_branch
+                        .as_deref()
+                        .unwrap_or("(detached)")
+                );
+            }
+            if !json {
+                print_branch_status(&status, false)?;
+            }
+            Ok(0)
+        }
+        BranchCommands::Switch { name } => {
+            let status: GitStatus = expect_ok(DaemonRequest::SwitchBranch {
+                root_path: root,
+                name: name.clone(),
+            })?;
+            if !json {
+                println!("Berhasil pindah ke branch: {}", name);
+            }
+            print_branch_status(&status, json)
+        }
+        BranchCommands::Delete { name } => {
+            let status: GitStatus = expect_ok(DaemonRequest::DeleteBranch {
+                root_path: root,
+                name: name.clone(),
+            })?;
+            if !json {
+                println!("Branch '{name}' dihapus (hanya branch yang sudah di-merge).");
+            }
+            print_branch_status(&status, json)
+        }
+        BranchCommands::Events { limit } => {
+            let events: Vec<BranchEvent> = expect_ok(DaemonRequest::ListBranchEvents {
+                root_path: root,
+                limit,
+            })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&events)?);
+            } else if events.is_empty() {
+                println!("Belum ada event branch.");
+            } else {
+                for event in &events {
+                    println!(
+                        "#{}  {}  [{}]  {}",
+                        event.id,
+                        format_datetime(event.created_at),
+                        event.source,
+                        event.summary
+                    );
+                }
+            }
+            Ok(0)
+        }
+    }
+}
+
+fn cmd_project(command: ProjectCommands, json: bool) -> Result<i32> {
+    match command {
+        ProjectCommands::List { include_trash } => {
+            let projects: Vec<ProjectInfo> = expect_ok(DaemonRequest::ListProjects {
+                include_deleted: include_trash,
+            })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&projects)?);
+            } else if projects.is_empty() {
+                println!("Belum ada proyek terdaftar di Snapback.");
+            } else {
+                for project in &projects {
+                    println!(
+                        "{}{}  {}  ({} snapshot)",
+                        project.name,
+                        if project.deleted_at.is_some() {
+                            " [sampah]"
+                        } else {
+                            ""
+                        },
+                        project.root_path,
+                        project.snapshot_count
+                    );
+                }
+            }
+            Ok(0)
+        }
+        ProjectCommands::Remove {
+            path,
+            permanent,
+            yes,
+        } => {
+            if permanent && !yes {
+                bail!(
+                    "Penghapusan permanen riwayat proyek tidak bisa dibatalkan (folder proyek di disk tetap aman). Jalankan ulang dengan --yes bila yakin."
+                );
+            }
+            let root = resolve_root(&path)?;
+            let data = call_ok(DaemonRequest::RemoveProject {
+                root_path: root,
+                permanent,
+            })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&data)?);
+            } else if permanent {
+                println!(
+                    "Proyek dihapus permanen dari Snapback. Riwayat & snapshot di Snapback sudah dibersihkan; file proyek di disk TIDAK dihapus."
+                );
+            } else {
+                println!(
+                    "Proyek dipindahkan ke sampah Snapback (bisa dipulihkan dengan `snapback project restore --path ...`). File proyek di disk TIDAK dihapus."
+                );
+            }
+            Ok(0)
+        }
+        ProjectCommands::Restore { path } => {
+            let root = resolve_root(&path)?;
+            let project: ProjectInfo = expect_ok(DaemonRequest::RestoreProject { root_path: root })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&project)?);
+            } else {
+                println!("Proyek '{}' dipulihkan ke Snapback.", project.name);
+            }
+            Ok(0)
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cmd_restore(
     snapshot_id: Option<i64>,
@@ -669,6 +1166,8 @@ fn cmd_restore(
     run: Option<String>,
     force: bool,
     ignore_active: bool,
+    switch_branch: bool,
+    ignore_branch_mismatch: bool,
     json: bool,
 ) -> Result<i32> {
     let root = resolve_root(path)?;
@@ -700,6 +1199,8 @@ fn cmd_restore(
         force_overwrite_conflicts: force,
         ignore_active_edits: ignore_active,
         filter_rel_paths,
+        switch_branch,
+        ignore_branch_mismatch,
     };
 
     match call_raw(&request)? {
@@ -759,6 +1260,35 @@ fn cmd_restore(
                 println!("Tunggu beberapa detik lalu coba lagi, atau jalankan ulang dengan --ignore-active.");
             }
             Ok(3)
+        }
+        DaemonResponse::BranchMismatch {
+            current_branch,
+            snapshot_branch,
+            can_switch,
+            message,
+        } => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "status": "branch_mismatch",
+                        "current_branch": current_branch,
+                        "snapshot_branch": snapshot_branch,
+                        "can_switch": can_switch,
+                        "message": message,
+                    }))?
+                );
+            } else {
+                println!("Peringatan branch: {message}");
+                println!("Restore belum dilakukan. Pilih salah satu:");
+                if can_switch {
+                    println!(
+                        "  - Pindah ke branch '{snapshot_branch}' lalu pulihkan: tambahkan --switch-branch"
+                    );
+                }
+                println!("  - Pulihkan file saja tanpa pindah branch: tambahkan --ignore-branch");
+            }
+            Ok(4)
         }
         DaemonResponse::Err { message } => bail!("{message}"),
     }

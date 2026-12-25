@@ -76,33 +76,9 @@ pub(crate) fn run_gc(engine: &mut Engine) -> Result<GcStats, CoreError> {
     }
 
     // 3) Orphan blob sweep: any blob no longer referenced by snapshot_files.
-    let referenced = engine.db.referenced_hashes_by_project()?;
-    let empty: HashSet<String> = HashSet::new();
-    let projects_dir = engine.data_dir.join("projects");
-    if let Ok(entries) = fs::read_dir(&projects_dir) {
-        for entry in entries.flatten() {
-            let project_dir = entry.path();
-            if !project_dir.is_dir() {
-                continue;
-            }
-            let project_id = entry.file_name().to_string_lossy().to_string();
-            let blobs_root = project_dir.join("blobs");
-            if !blobs_root.is_dir() {
-                continue;
-            }
-            let refs = referenced.get(&project_id).unwrap_or(&empty);
-            let store = crate::storage::BlobStore::new(blobs_root, engine.config.zstd_level)?;
-            for (hash, _path, _size) in store.list_blobs()? {
-                if !refs.contains(&hash) {
-                    let removed = store.remove(&hash)?;
-                    if removed > 0 {
-                        stats.blobs_deleted += 1;
-                        stats.bytes_reclaimed += removed;
-                    }
-                }
-            }
-        }
-    }
+    let (blobs_deleted, bytes_reclaimed) = cleanup_orphan_blobs(engine, None)?;
+    stats.blobs_deleted += blobs_deleted;
+    stats.bytes_reclaimed += bytes_reclaimed;
 
     // 4) Old trash pruning (best effort).
     if retention_ms > 0 {
@@ -110,6 +86,50 @@ pub(crate) fn run_gc(engine: &mut Engine) -> Result<GcStats, CoreError> {
     }
 
     Ok(stats)
+}
+
+/// Delete blobs no longer referenced by any snapshot (including trashed
+/// snapshots and soft-deleted projects). Optionally restricted to one project.
+pub(crate) fn cleanup_orphan_blobs(
+    engine: &Engine,
+    only_project: Option<&str>,
+) -> Result<(u64, u64), CoreError> {
+    let mut blobs_deleted = 0u64;
+    let mut bytes_reclaimed = 0u64;
+    let referenced = engine.db.referenced_hashes_by_project()?;
+    let empty: HashSet<String> = HashSet::new();
+    let projects_dir = engine.data_dir.join("projects");
+    let Ok(entries) = fs::read_dir(&projects_dir) else {
+        return Ok((0, 0));
+    };
+    for entry in entries.flatten() {
+        let project_dir = entry.path();
+        if !project_dir.is_dir() {
+            continue;
+        }
+        let project_id = entry.file_name().to_string_lossy().to_string();
+        if let Some(only) = only_project {
+            if project_id != only {
+                continue;
+            }
+        }
+        let blobs_root = project_dir.join("blobs");
+        if !blobs_root.is_dir() {
+            continue;
+        }
+        let refs = referenced.get(&project_id).unwrap_or(&empty);
+        let store = crate::storage::BlobStore::new(blobs_root, engine.config.zstd_level)?;
+        for (hash, _path, _size) in store.list_blobs()? {
+            if !refs.contains(&hash) {
+                let removed = store.remove(&hash)?;
+                if removed > 0 {
+                    blobs_deleted += 1;
+                    bytes_reclaimed += removed;
+                }
+            }
+        }
+    }
+    Ok((blobs_deleted, bytes_reclaimed))
 }
 
 fn prune_trash(engine: &Engine, now_ms: i64, retention_ms: i64) {
