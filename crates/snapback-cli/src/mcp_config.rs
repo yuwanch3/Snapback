@@ -1140,7 +1140,10 @@ mod tests {
         assert_eq!(Client::KiloCode.config_path(home, cfg), home.join(".config/kilo/kilo.jsonc"));
         assert_eq!(Client::Kiro.config_path(home, cfg), home.join(".kiro/settings/mcp.json"));
         assert_eq!(Client::FactoryDroid.config_path(home, cfg), home.join(".factory/mcp.json"));
-        assert!(Client::Zed.config_path(home, cfg).ends_with("Zed/settings.json"));
+        #[cfg(windows)]
+        assert_eq!(Client::Zed.config_path(home, cfg), cfg.join("Zed/settings.json"));
+        #[cfg(not(windows))]
+        assert_eq!(Client::Zed.config_path(home, cfg), home.join(".config/zed/settings.json"));
         assert!(Client::Goose.config_path(home, cfg).ends_with("goose/config/config.yaml"));
     }
 }

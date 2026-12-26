@@ -246,10 +246,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ -n "${TAURI_BUILD_CONFIG:-}" ]; then
-            npx tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --config "$TAURI_BUILD_CONFIG"
-          else
-            npx tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}"
+          build_once() {
+            if [ -n "${TAURI_BUILD_CONFIG:-}" ]; then
+              npx tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --config "$TAURI_BUILD_CONFIG"
+            else
+              npx tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}"
+            fi
+          }
+          if ! build_once; then
+            echo "::warning title=Desktop bundle retry::First desktop bundle attempt failed; retrying once (macOS hdiutil/disk image failures are often transient)."
+            sleep 5
+            build_once
           fi
 
       - name: Verify Windows signatures
