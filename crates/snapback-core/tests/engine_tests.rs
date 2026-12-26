@@ -1250,6 +1250,12 @@ fn watcher_hidden_option_flushes_dot_paths_and_ignores_internal_dirs() {
         cfg.max_wait_ms = 500;
     });
     write(&project, "src/a.txt", "v1");
+    // Pre-create the hidden parent directories before starting the watcher.
+    // On Linux inotify only adds watches for new subdirectories after they
+    // appear, so a file written immediately into a freshly created nested
+    // folder can race ahead of the watch registration; the scan assertions
+    // below still cover hidden content captured by the checkpoint.
+    fs::create_dir_all(project.join(".github/workflows")).unwrap();
     engine.ensure_project(&project).unwrap();
     engine.set_watch_hidden(&project, true).unwrap();
     let baseline = engine.create_checkpoint(&project, "manual", None, None).unwrap();
