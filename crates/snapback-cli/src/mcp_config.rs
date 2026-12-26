@@ -1144,6 +1144,15 @@ mod tests {
         assert_eq!(Client::Zed.config_path(home, cfg), cfg.join("Zed/settings.json"));
         #[cfg(not(windows))]
         assert_eq!(Client::Zed.config_path(home, cfg), home.join(".config/zed/settings.json"));
-        assert!(Client::Goose.config_path(home, cfg).ends_with("goose/config/config.yaml"));
+        #[cfg(windows)]
+        assert_eq!(
+            Client::Goose.config_path(home, cfg),
+            cfg.join("Block/goose/config/config.yaml")
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            Client::Goose.config_path(home, cfg),
+            home.join(".config/goose/config.yaml")
+        );
     }
 }
