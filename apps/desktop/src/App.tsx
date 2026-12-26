@@ -178,7 +178,7 @@ function Shell({
 
       {body}
 
-      <StatusBar version={s.boot?.version ?? "0.4.0"} />
+      <StatusBar version={s.boot?.version ?? "0.5.0"} />
 
       <ToastHost toasts={s.toasts} onDismiss={s.dismissToast} />
 
@@ -271,6 +271,7 @@ function Shell({
 
       {s.branchDialogOpen && activeProject && (
         <BranchDialog
+          projectName={activeProject.name}
           status={s.gitStatus}
           events={s.branchEvents}
           busy={s.busy === "branch"}

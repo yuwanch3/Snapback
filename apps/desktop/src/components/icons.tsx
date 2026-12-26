@@ -98,3 +98,9 @@ export const IconBranch = (p: IconProps) => (
     <path d="M6 7.2v9.6M18 10.2c0 4.3-4.2 5.3-8.5 6.3" />
   </Svg>
 );
+
+export const IconTrash = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />
+  </Svg>
+);

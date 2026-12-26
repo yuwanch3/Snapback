@@ -204,9 +204,9 @@ snapback (CLI / MCP / Desktop)  ──IPC lokal──▶  snapbackd  ──▶  
   - macOS (arm64 & x64): `APPLE_CERTIFICATE` (`.p12` base64), `APPLE_CERTIFICATE_PASSWORD`, opsional `APPLE_SIGNING_IDENTITY` / `KEYCHAIN_PASSWORD` → `codesign`; notarization + stapling bila salah satu set `APPLE_ID` + `APPLE_PASSWORD` + `APPLE_TEAM_ID` atau `APPLE_API_KEY` + `APPLE_API_ISSUER` + `APPLE_API_KEY_P8` diisi.
   - Semua platform: `GPG_PRIVATE_KEY` (+ opsional `GPG_PASSPHRASE`, `GPG_KEY_ID`) → tanda tangan detached `.asc` untuk setiap aset dan `SHA256SUMS.txt`, plus `SNAPBACK_GPG_PUBLIC_KEY.asc`.
 
-  Panduan penyiapan secret, perintah encoding, verifikasi, dan perilaku saat secret tidak lengkap ada di [`docs/release-signing.md`](docs/release-signing.md). Tanpa `WINDOWS_CERTIFICATE` / `APPLE_CERTIFICATE`, Windows SmartScreen dan macOS Gatekeeper dapat menampilkan peringatan saat pertama kali dibuka.
+  Panduan penyiapan secret, perintah encoding, verifikasi, dan perilaku saat secret tidak lengkap ada di [`docs/release-signing.md`](docs/release-signing.md). Tanpa `WINDOWS_CERTIFICATE`, installer Windows berstatus `NotSigned` dan SmartScreen dapat menampilkan peringatan *Unknown publisher*; tanpa `APPLE_CERTIFICATE` + notarization, macOS Gatekeeper dapat memblokir aplikasi. Linux (`.deb`/`.AppImage`) tidak memerlukan tanda tangan OS dan cukup diverifikasi dengan `SHA256SUMS.txt` (opsional `.asc` GPG).
 
-Untuk membuat rilis: `git tag v0.4.0 && git push origin v0.4.0`.
+Untuk membuat rilis: `git tag v0.5.0 && git push origin v0.5.0`.
 
 ## Lokasi data & konfigurasi
 
@@ -309,13 +309,14 @@ Hasil verifikasi terakhir di mesin pengembangan (Windows, target `x86_64-pc-wind
 
 | Pemeriksaan | Hasil |
 |---|---|
-| `cargo test --workspace` | 56 lulus, 0 gagal |
+| `cargo test --workspace` | 56 lulus, 0 gagal (v0.5.0) |
 | `scripts\e2e-cli.ps1` | 230/230 lulus (branch Git, sampah/purge, hapus proyek, 19 klien MCP, folder tersembunyi + refresh watcher) |
-| `npm run build` di `apps/desktop` | lulus (`tsc --noEmit` bersih + `vite build`) |
+| `npm run build` di `apps/desktop` | lulus (`tsc --noEmit` bersih + `vite build`, v0.5.0) |
+| `cargo check` shell Tauri (`apps/desktop/src-tauri`, toolchain GNU) | lulus (v0.5.0, `Cargo.lock` ikut diperbarui) |
 | YAML workflow rilis | valid (job `build` + `release`) |
-| Harness uji UI desktop (mock Tauri + Chrome CDP) | 862 check lulus pada baseline v0.3.0; belum dijalankan ulang untuk v0.4.0 |
-| Pemeriksaan visual screenshot | 40 screenshot ditinjau pada baseline v0.3.0 |
-| Bundel installer lokal (`npx tauri build --debug --bundles nsis --no-sign`, toolchain GNU) | terakhir diverifikasi pada v0.3.0 (`Snapback_0.3.0_x64-setup.exe`, 58,59 MiB; ikon setup identik dengan ikon `snapback-desktop.exe`); v0.4.0 belum dibundel ulang di mesin ini |
+| Harness uji UI desktop (mock Tauri + Chrome CDP) | 463 check lulus, 0 gagal untuk v0.5.0 (dialog Branch & Hapus proyek; EN/ID, terang/gelap) |
+| Pemeriksaan visual screenshot | 24 screenshot v0.5.0 ditinjau (tab Daftar, Aktivitas, konfirmasi hapus, form branch baru, keadaan non-repo/subfolder/kosong/HEAD terlepas, dialog Hapus proyek) |
+| Bundel installer lokal (`npx tauri build --debug --bundles nsis --no-sign`, toolchain GNU) | terakhir diverifikasi pada v0.3.0 (`Snapback_0.3.0_x64-setup.exe`, 58,59 MiB; ikon setup identik dengan ikon `snapback-desktop.exe`); v0.5.0 belum dibundel ulang di mesin ini (installer dibangun oleh workflow rilis) |
 
 ## Batasan yang diketahui
 
@@ -323,7 +324,7 @@ Hasil verifikasi terakhir di mesin pengembangan (Windows, target `x86_64-pc-wind
 - Ringkasan bahasa manusia bersifat heuristik deterministik berbasis pola path — bukan pemahaman semantik kode.
 - `UndoRun` mengandalkan `snap_before`/`snap_after` yang direkam Snapback; perubahan yang terjadi di luar jendela run tidak bisa diatribusikan ke subagent.
 - Helper `mcp-config` menulis ke lokasi config standar per client; untuk client di luar daftar, salin contoh di `docs/mcp-configs.md`.
-- Aplikasi desktop Tauri memerlukan toolchain WebView2 (Windows) / WebKitGTK (Linux) untuk dibangun; lihat bagian *Aplikasi desktop*. Sudah diverifikasi di mesin ini untuk v0.4.0: `cargo test --workspace` 56/56 lulus, `scripts\e2e-cli.ps1` 230/230 lulus, dan `npm run build` lulus. Harness UI 862 check, 40 screenshot, serta bundel installer NSIS lokal (`Snapback_0.3.0_x64-setup.exe`) adalah hasil verifikasi baseline v0.3.0 dan belum dijalankan ulang untuk v0.4.0. Installer rilis ditandatangani hanya bila secret signing diisi; tanpa itu Windows SmartScreen dapat menampilkan peringatan saat pertama dibuka (lihat [`docs/release-signing.md`](docs/release-signing.md)). Library Tauri memakai `crate-type = ["staticlib", "rlib"]` (tanpa `cdylib`) agar bisa ditautkan dengan GNU ld di Windows.
+- Aplikasi desktop Tauri memerlukan toolchain WebView2 (Windows) / WebKitGTK (Linux) untuk dibangun; lihat bagian *Aplikasi desktop*. Sudah diverifikasi di mesin ini untuk v0.5.0: `cargo test --workspace` 56/56 lulus, `scripts\e2e-cli.ps1` 230/230 lulus, `npm run build` lulus, dan `cargo check` shell Tauri (`apps/desktop/src-tauri`) lulus. Harness UI khusus dialog v0.5.0 (mock Tauri + Chrome CDP) lulus 463 check dengan 24 screenshot yang ditinjau. Bundel installer NSIS lokal (`Snapback_0.3.0_x64-setup.exe`) belum dibuat ulang untuk v0.5.0; installer rilis dibangun oleh workflow rilis. Installer rilis ditandatangani hanya bila secret signing diisi; tanpa itu Windows SmartScreen dapat menampilkan peringatan *Unknown publisher* (installer berstatus `NotSigned`), macOS Gatekeeper dapat memblokir aplikasi, sedangkan Linux tidak memerlukan tanda tangan OS (lihat [`docs/release-signing.md`](docs/release-signing.md)). Library Tauri memakai `crate-type = ["staticlib", "rlib"]` (tanpa `cdylib`) agar bisa ditautkan dengan GNU ld di Windows.
 - `session-snapback.json` di root hanyalah arsip export session OpenCode dan tidak dibaca oleh Snapback.
 
 ## Lisensi

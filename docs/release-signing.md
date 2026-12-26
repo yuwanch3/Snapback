@@ -4,6 +4,30 @@ Workflow [`.github/workflows/release.yml`](../.github/workflows/release.yml) men
 
 Semua secret diatur di **Settings → Secrets and variables → Actions → New repository secret** pada repo (`yuwanch3/Snapback`). Jangan pernah menyimpan sertifikat, private key, atau password di file repo.
 
+## Mengapa peringatan Windows masih muncul?
+
+Installer Windows dari rilis tanpa secret signing dibuat **tanpa Authenticode signature**. SmartScreen memeriksa tanda tangan digital file: bila tidak ada tanda tangan, atau tanda tangan berasal dari sertifikat yang belum memiliki reputasi, Windows menampilkan peringatan *"Windows protected your PC"* / *"Unknown publisher"*. Peringatan itu muncul dari SmartScreen di komputer pengguna, bukan dari workflow build, dan tidak bisa dihilangkan hanya dengan mengubah kode atau konfigurasi build.
+
+Pada rilis `v0.4.0`, repo belum memiliki secret `WINDOWS_CERTIFICATE`, sehingga job Windows menulis `::warning::Windows signing skipped` dan installer yang diunduh berstatus `NotSigned` (`Get-AuthenticodeSignature` → `Status: NotSigned`). Hal yang sama terjadi pada rilis berikutnya selama secret tersebut kosong.
+
+Yang perlu dilakukan agar peringatan hilang:
+
+1. Miliki **code signing certificate** untuk Windows (EV atau OV dari CA tepercaya, format PFX/P12 beserta password-nya).
+2. Simpan sebagai secret `WINDOWS_CERTIFICATE` (base64 PFX) dan `WINDOWS_CERTIFICATE_PASSWORD` di repo GitHub.
+3. Jalankan ulang workflow rilis (tag baru atau *Run workflow*), lalu pastikan langkah **Verify Windows signatures** lulus dan `Get-AuthenticodeSignature` pada installer menunjukkan `Status: Valid`.
+
+Sertifikat EV biasanya langsung dipercaya SmartScreen; sertifikat OV dan sertifikat baru dapat tetap memunculkan peringatan sampai reputasi publisher terbentuk dari waktu ke waktu. Sampai itu terjadi, pengguna dapat memilih **More info → Run anyway** dan memverifikasi checksum SHA-256 rilis.
+
+### Perilaku per platform tanpa secret
+
+| Platform | Tanpa secret signing | Yang diperlukan untuk menghilangkan peringatan |
+|---|---|---|
+| Windows | Installer `NotSigned`; SmartScreen dapat menampilkan peringatan *Unknown publisher*. | Sertifikat code signing + `WINDOWS_CERTIFICATE` / `WINDOWS_CERTIFICATE_PASSWORD`; waktu membangun reputasi. |
+| macOS | Aplikasi tidak ditandatangani dan tidak di-notarize; Gatekeeper dapat memblokir atau menampilkan *"cannot be opened because it is from an unidentified developer"*. | Sertifikat **Developer ID Application** + notarization Apple (Apple ID atau API key) + stapling. |
+| Linux | `.deb` dan `.AppImage` tidak membutuhkan tanda tangan OS; tidak ada peringatan SmartScreen/Gatekeeper. | Cukup verifikasi `SHA256SUMS.txt`; tanda tangan GPG opsional untuk keaslian aset rilis. |
+
+Linux tidak memiliki mekanisme code signing terpusat seperti Windows SmartScreen atau macOS Gatekeeper. Paket `.deb` dan `.AppImage` dapat langsung dijalankan setelah checksum cocok. Bila secret GPG diisi, setiap aset juga disertai tanda tangan detached `.asc` yang dapat diverifikasi dengan `gpg --verify`.
+
 ## Ringkasan secret
 
 | Platform | Secret | Wajib bila menandatangani? | Fungsi |
@@ -110,14 +134,14 @@ sha256sum -c SHA256SUMS.txt
 # Tanda tangan checksum dan aset (bila .asc tersedia)
 gpg --import SNAPBACK_GPG_PUBLIC_KEY.asc
 gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
-gpg --verify Snapback_0.4.0_x64-setup.exe.asc Snapback_0.4.0_x64-setup.exe
+gpg --verify Snapback_0.5.0_x64-setup.exe.asc Snapback_0.5.0_x64-setup.exe
 ```
 
 Windows PowerShell:
 
 ```powershell
-Get-AuthenticodeSignature .\Snapback_0.4.0_x64-setup.exe | Format-List Status, SignerCertificate, TimeStamperCertificate
-Get-FileHash .\Snapback_0.4.0_x64-setup.exe -Algorithm SHA256
+Get-AuthenticodeSignature .\Snapback_0.5.0_x64-setup.exe | Format-List Status, SignerCertificate, TimeStamperCertificate
+Get-FileHash .\Snapback_0.5.0_x64-setup.exe -Algorithm SHA256
 ```
 
 macOS:
@@ -125,7 +149,7 @@ macOS:
 ```bash
 codesign --verify --deep --strict --verbose=2 /Applications/Snapback.app
 spctl --assess --type execute --verbose=2 /Applications/Snapback.app
-xcrun stapler validate Snapback_0.4.0_aarch64.dmg
+xcrun stapler validate Snapback_0.5.0_aarch64.dmg
 ```
 
 ## Perilaku saat secret tidak lengkap

@@ -1,9 +1,9 @@
 import {
+  forwardRef,
   useEffect,
   useId,
   useRef,
   type ButtonHTMLAttributes,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
@@ -52,28 +52,31 @@ type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   square?: boolean;
 };
 
-export function Button({
-  variant = "secondary",
-  size = "sm",
-  square = false,
-  type = "button",
-  className,
-  ...rest
-}: ButtonProps) {
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
+  {
+    variant = "secondary",
+    size = "sm",
+    square = false,
+    type = "button",
+    className,
+    ...rest
+  },
+  ref,
+) {
   return (
     <button
+      ref={ref}
       type={type}
       className={cx(
         "inline-flex flex-none select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-normal transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-        BUTTON_SIZE[size],
+        square ? "h-7 w-7 p-0" : BUTTON_SIZE[size],
         BUTTON_VARIANT[variant],
-        square && "w-7 px-0",
         className,
       )}
       {...rest}
     />
   );
-}
+});
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -86,16 +89,24 @@ function visibleFocusables(root: HTMLElement): HTMLElement[] {
 
 export function Modal({
   title,
+  subtitle,
+  maxWidth,
   onClose,
   dismissible = true,
+  headerClassName,
+  scrollable = true,
   children,
   footer,
   bodyClassName,
 }: {
   title: string;
+  subtitle?: string;
+  maxWidth?: number;
   onClose: () => void;
   /** When false, Escape and overlay clicks are ignored (e.g. while busy). */
   dismissible?: boolean;
+  headerClassName?: string;
+  scrollable?: boolean;
   children: ReactNode;
   footer?: ReactNode;
   bodyClassName?: string;
@@ -153,35 +164,42 @@ export function Modal({
     };
   }, []);
 
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (dismissRef.current) closeRef.current();
-      return;
-    }
-    if (event.key !== "Tab") return;
-    const node = dialogRef.current;
-    if (!node) return;
-    const items = visibleFocusables(node);
-    if (items.length === 0) {
-      event.preventDefault();
-      node.focus();
-      return;
-    }
-    const first = items[0];
-    const last = items[items.length - 1];
-    const active = document.activeElement;
-    if (event.shiftKey) {
-      if (active === first || !node.contains(active)) {
+  // Listen on the document so Escape and the focus trap keep working even when
+  // focus falls back to <body> (for example after the focused control becomes
+  // disabled while a dialog action is busy).
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key === "Escape") {
         event.preventDefault();
-        last.focus();
+        if (dismissRef.current) closeRef.current();
+        return;
       }
-    } else if (active === last || !node.contains(active)) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
+      if (event.key !== "Tab") return;
+      const node = dialogRef.current;
+      if (!node) return;
+      const items = visibleFocusables(node);
+      if (items.length === 0) {
+        event.preventDefault();
+        node.focus();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || !node.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !node.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const onOverlayDown = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget) return;
@@ -194,7 +212,6 @@ export function Modal({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-6"
       onMouseDown={onOverlayDown}
-      onKeyDown={onKeyDown}
     >
       <div
         ref={dialogRef}
@@ -202,12 +219,21 @@ export function Modal({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
+        style={maxWidth !== undefined ? { maxWidth: `${maxWidth}px` } : undefined}
         className="flex max-h-full w-full max-w-[560px] flex-col overflow-hidden rounded-lg border border-line bg-bg text-fg outline-none"
       >
-        <div className="flex flex-none items-center justify-between gap-3 border-b border-line px-5 py-3.5">
-          <h2 id={titleId} className="m-0 text-[16px] font-semibold leading-[22px]">
-            {title}
-          </h2>
+        <div
+          className={cx(
+            "flex flex-none items-center justify-between gap-3",
+            headerClassName ?? "border-b border-line px-5 py-3.5",
+          )}
+        >
+          <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
+            <h2 id={titleId} className="m-0 flex-none text-[16px] font-semibold leading-[22px]">
+              {title}
+            </h2>
+            {subtitle && <span className="truncate text-sm text-muted">{subtitle}</span>}
+          </div>
           <Button
             variant="ghost"
             size="xs"
@@ -216,12 +242,18 @@ export function Modal({
             title={t.close}
             disabled={!dismissible}
             onClick={onClose}
-            className="h-7 text-muted hover:text-fg"
+            className="text-muted hover:text-fg"
           >
             <IconX className="h-4 w-4" />
           </Button>
         </div>
-        <div className={cx("scroll-thin min-h-0 flex-1 overflow-y-auto", bodyClassName ?? "px-5 py-4")}>
+        <div
+          className={cx(
+            "scroll-thin min-h-0 flex-1",
+            scrollable ? "overflow-y-auto" : "overflow-hidden",
+            bodyClassName ?? "px-5 py-4",
+          )}
+        >
           {children}
         </div>
         {footer && (

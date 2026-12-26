@@ -1,6 +1,6 @@
 [package]
 name = "snapback-desktop"
-version = "0.4.0"
+version = "0.5.0"
 description = "Snapback desktop — mesin waktu lokal untuk vibe coding & multi-agent AI"
 authors = ["Snapback"]
 edition = "2021"
