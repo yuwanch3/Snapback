@@ -1,3 +1,5 @@
+<p align="right"><a href="README.en.md">English</a> · <strong>Bahasa Indonesia</strong></p>
+
 # Snapback
 
 Mesin waktu lokal (*local-first time machine*) untuk vibe coding & multi-agent AI. Snapback memantau folder proyek, menyimpan snapshot terkompresi di luar folder proyek, lalu membiarkan kamu mengembalikan proyek ke titik aman mana pun — penuh, hanya file tertentu, atau membatalkan perubahan satu subagent saja.
@@ -6,7 +8,15 @@ Semua berjalan 100% lokal dan offline: tanpa cloud, tanpa API key, tanpa LLM. Ri
 
 **Unduh build siap pakai** untuk Windows, Linux, dan macOS di tab [Releases](https://github.com/yuwanch3/Snapback/releases).
 
+<p align="center">
+  <img src="docs/assets/Snapback-panel.png" alt="Aplikasi desktop Snapback: timeline snapshot, daftar file berubah, dan tampilan diff" width="100%">
+</p>
+
 ## Fitur
+
+<p align="center">
+  <img src="docs/assets/MCP-feature.png" alt="Dialog Hubungkan AI dengan daftar config MCP klien" width="360">
+</p>
 
 - **Passive watcher** — `snapbackd` mengelompokkan rentetan edit menjadi satu snapshot utuh (quiet period 2,5 dtk, batas tunggu 10 dtk).
 - **Pantau folder tersembunyi (opsional, default mati)** — per proyek bisa menyalakan pemantauan file/folder berawalan titik (`.github`, `.vscode`, `.env`, `.git`, dsb.) lewat `snapback watch --hidden`, tombol **"Folder tersembunyi"** di toolbar desktop, atau menu **Pengaturan**. Saat aktif, `.snapback` dan `.snapback-trash` tetap tidak pernah dilacak, dan `node_modules`, `target`, `dist`, `build`, `__pycache__` tetap diabaikan. Isi `.git` boleh terekam untuk observasi, tetapi restore selalu melewati path di dalam `.git` agar repositori tidak rusak.
