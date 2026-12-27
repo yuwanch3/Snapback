@@ -1,3 +1,5 @@
+<p align="right"><a href="mcp-configs.en.md">English</a> · <strong>Bahasa Indonesia</strong></p>
+
 # Konfigurasi MCP Snapback
 
 Snapback menyediakan MCP server lokal lewat subcommand `snapback mcp` (transport **stdio**, JSON-RPC 2.0, satu pesan JSON per baris). Semua log perintah ini diarahkan ke `stderr`, sehingga `stdout` hanya berisi frame JSON-RPC.

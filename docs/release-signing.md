@@ -1,3 +1,5 @@
+<p align="right"><a href="release-signing.en.md">English</a> · <strong>Bahasa Indonesia</strong></p>
+
 # Code signing & rilis Snapback
 
 Workflow [`.github/workflows/release.yml`](../.github/workflows/release.yml) menandatangani artefak rilis **secara opsional** berdasarkan secret repositori GitHub. Tidak ada secret yang wajib diisi: bila secret tidak dikonfigurasi, workflow tetap membangun dan menerbitkan artefak, menulis peringatan `::warning::` di ringkasan job, dan tetap menghasilkan `SHA256SUMS.txt`.

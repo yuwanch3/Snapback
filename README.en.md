@@ -45,7 +45,6 @@ Everything runs 100% locally and offline: no cloud, no API keys, no LLM. Change 
 ```
 snapback/
 ├── Cargo.toml                     # Rust workspace
-├── SPEC.md                        # product specification
 ├── crates/
 │   ├── snapback-protocol/         # IPC request/response types + events
 │   ├── snapback-core/             # storage, db, summary, watcher, restore, gc, config
@@ -53,7 +52,11 @@ snapback/
 │   └── snapback-cli/              # snapback: CLI, `mcp`, `mcp-config`
 ├── apps/desktop/                  # Tauri v2 + React + TypeScript + Tailwind
 │   └── src-tauri/                 # Tauri Rust shell (tray, IPC bridge, MCP helper)
-├── docs/mcp-configs.md            # MCP client config examples + tool reference
+├── docs/
+│   ├── mcp-configs.md             # MCP client config examples + tool reference
+│   ├── mcp-configs.en.md          # English version
+│   ├── release-signing.md         # code signing & release guide
+│   └── release-signing.en.md      # English version
 ├── scripts/
 │   ├── e2e-cli.ps1                # CLI + daemon end-to-end tests (Windows PowerShell)
 │   └── gen-icons.ps1              # desktop app icon generator
@@ -175,7 +178,7 @@ Tools exposed: `snapback_checkpoint`, `snapback_begin_run`, `snapback_end_run`, 
 
 When an MCP client connects, the server auto-activates Snapback: it ensures `snapbackd` is running and then watches the active project folder in the background. Disable with `SNAPBACK_MCP_AUTO_ACTIVATE=0` (`false`, `no`, `off` also accepted). Drive roots, the home directory, and system folders are never auto-watched.
 
-`stdout` rule: only JSON-RPC frames. All logs (`tracing`) and errors go to `stderr`. The `mcp-config` helper supports 19 clients — Claude Desktop, Claude Code, OpenCode, Cursor, Windsurf, Codex / ChatGPT Desktop (`~/.codex/config.toml`), Hermes Agent, OpenClaw, Google Antigravity Desktop / CLI / IDE (`~/.gemini/config/mcp_config.json`), Gemini CLI, Qwen Code, VS Code / GitHub Copilot, Cline, Kilo Code, Zed, LM Studio, Kiro, Factory Droid, and Goose — with JSON/JSON5/TOML/YAML merge, `*.snapback-backup-YYYYMMDD-HHMMSS` backups, and idempotency. Full examples for each client are in [`docs/mcp-configs.md`](docs/mcp-configs.md). Preview statuses: `akan_ditambahkan` (entry not present yet), `akan_diperbarui` (existing Snapback entry differs, e.g. old binary path), `sudah_terpasang` (already installed).
+`stdout` rule: only JSON-RPC frames. All logs (`tracing`) and errors go to `stderr`. The `mcp-config` helper supports 19 clients — Claude Desktop, Claude Code, OpenCode, Cursor, Windsurf, Codex / ChatGPT Desktop (`~/.codex/config.toml`), Hermes Agent, OpenClaw, Google Antigravity Desktop / CLI / IDE (`~/.gemini/config/mcp_config.json`), Gemini CLI, Qwen Code, VS Code / GitHub Copilot, Cline, Kilo Code, Zed, LM Studio, Kiro, Factory Droid, and Goose — with JSON/JSON5/TOML/YAML merge, `*.snapback-backup-YYYYMMDD-HHMMSS` backups, and idempotency. Full examples for each client are in [`docs/mcp-configs.en.md`](docs/mcp-configs.en.md). Preview statuses: `akan_ditambahkan` (entry not present yet), `akan_diperbarui` (existing Snapback entry differs, e.g. old binary path), `sudah_terpasang` (already installed).
 
 ## How it works in brief
 
@@ -216,7 +219,7 @@ snapback (CLI / MCP / Desktop)  ──local IPC──▶  snapbackd  ──▶  
   - macOS (arm64 & x64): `APPLE_CERTIFICATE` (base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, optional `APPLE_SIGNING_IDENTITY` / `KEYCHAIN_PASSWORD` → `codesign`; notarization + stapling when either `APPLE_ID` + `APPLE_PASSWORD` + `APPLE_TEAM_ID` or `APPLE_API_KEY` + `APPLE_API_ISSUER` + `APPLE_API_KEY_P8` is set.
   - All platforms: `GPG_PRIVATE_KEY` (+ optional `GPG_PASSPHRASE`, `GPG_KEY_ID`) → detached `.asc` signatures for every asset and `SHA256SUMS.txt`, plus `SNAPBACK_GPG_PUBLIC_KEY.asc`.
 
-  Setup instructions for the secrets, encoding commands, verification, and behavior when secrets are missing are in [`docs/release-signing.md`](docs/release-signing.md). Without `WINDOWS_CERTIFICATE`, the Windows installer status is `NotSigned` and SmartScreen may show an *Unknown publisher* warning; without `APPLE_CERTIFICATE` + notarization, macOS Gatekeeper may block the app. Linux (`.deb`/`.AppImage`) needs no OS signing and is sufficiently verified with `SHA256SUMS.txt` (optional GPG `.asc`).
+  Setup instructions for the secrets, encoding commands, verification, and behavior when secrets are missing are in [`docs/release-signing.en.md`](docs/release-signing.en.md). Without `WINDOWS_CERTIFICATE`, the Windows installer status is `NotSigned` and SmartScreen may show an *Unknown publisher* warning; without `APPLE_CERTIFICATE` + notarization, macOS Gatekeeper may block the app. Linux (`.deb`/`.AppImage`) needs no OS signing and is sufficiently verified with `SHA256SUMS.txt` (optional GPG `.asc`).
 
   To create a release: `git tag v0.5.0 && git push origin v0.5.0`.
 
@@ -335,8 +338,8 @@ Latest verification results on the development machine (Windows, target `x86_64-
 - End-to-end verification in this repo runs on Windows. Unix paths (Unix domain socket, executable mode) are implemented and covered by unit tests, but have not been run end-to-end on a Unix machine.
 - Plain-language summaries are deterministic path-pattern heuristics — not semantic code understanding.
 - `UndoRun` relies on the `snap_before`/`snap_after` recorded by Snapback; changes made outside the run window cannot be attributed to a subagent.
-- The `mcp-config` helper writes to each client's standard config location; for clients outside the list, copy the examples in `docs/mcp-configs.md`.
-- The Tauri desktop app requires WebView2 (Windows) / WebKitGTK (Linux) tooling to build; see *Desktop app*. Verified on this machine for v0.5.0: `cargo test --workspace` 56/56 passed, `scripts\e2e-cli.ps1` 230/230 passed, `npm run build` passed, and `cargo check` for the Tauri shell (`apps/desktop/src-tauri`) passed. The dialog-specific v0.5.0 UI harness (Tauri mock + Chrome CDP) passed 463 checks with 24 screenshots reviewed. The local NSIS installer bundle (`Snapback_0.3.0_x64-setup.exe`) has not been rebuilt for v0.5.0; the release installer is built by the release workflow. Release installers are signed only when signing secrets are configured; without them, Windows SmartScreen may show an *Unknown publisher* warning (installer status `NotSigned`), macOS Gatekeeper may block the app, while Linux needs no OS signing (see [`docs/release-signing.md`](docs/release-signing.md)). The Tauri library uses `crate-type = ["staticlib", "rlib"]` (no `cdylib`) so it can link with GNU ld on Windows.
+- The `mcp-config` helper writes to each client's standard config location; for clients outside the list, copy the examples in `docs/mcp-configs.en.md`.
+- The Tauri desktop app requires WebView2 (Windows) / WebKitGTK (Linux) tooling to build; see *Desktop app*. Verified on this machine for v0.5.0: `cargo test --workspace` 56/56 passed, `scripts\e2e-cli.ps1` 230/230 passed, `npm run build` passed, and `cargo check` for the Tauri shell (`apps/desktop/src-tauri`) passed. The dialog-specific v0.5.0 UI harness (Tauri mock + Chrome CDP) passed 463 checks with 24 screenshots reviewed. The local NSIS installer bundle (`Snapback_0.3.0_x64-setup.exe`) has not been rebuilt for v0.5.0; the release installer is built by the release workflow. Release installers are signed only when signing secrets are configured; without them, Windows SmartScreen may show an *Unknown publisher* warning (installer status `NotSigned`), macOS Gatekeeper may block the app, while Linux needs no OS signing (see [`docs/release-signing.en.md`](docs/release-signing.en.md)). The Tauri library uses `crate-type = ["staticlib", "rlib"]` (no `cdylib`) so it can link with GNU ld on Windows.
 - `session-snapback.json` at the root is only an OpenCode session export archive and is not read by Snapback.
 
 ## License

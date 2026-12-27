@@ -45,7 +45,6 @@ Semua berjalan 100% lokal dan offline: tanpa cloud, tanpa API key, tanpa LLM. Ri
 ```
 snapback/
 ├── Cargo.toml                     # workspace Rust
-├── SPEC.md                        # spesifikasi produk
 ├── crates/
 │   ├── snapback-protocol/         # tipe request/response IPC + event
 │   ├── snapback-core/             # storage, db, summary, watcher, restore, gc, config
@@ -53,7 +52,11 @@ snapback/
 │   └── snapback-cli/              # snapback: CLI, `mcp`, `mcp-config`
 ├── apps/desktop/                  # Tauri v2 + React + TypeScript + Tailwind
 │   └── src-tauri/                 # shell Rust Tauri (tray, bridge IPC, MCP helper)
-├── docs/mcp-configs.md            # contoh config MCP per client + referensi tool
+├── docs/
+│   ├── mcp-configs.md             # contoh config MCP per client + referensi tool
+│   ├── mcp-configs.en.md          # versi bahasa Inggris
+│   ├── release-signing.md         # panduan code signing & rilis
+│   └── release-signing.en.md      # versi bahasa Inggris
 ├── scripts/
 │   ├── e2e-cli.ps1                # uji end-to-end CLI + daemon (Windows PowerShell)
 │   └── gen-icons.ps1              # generator ikon aplikasi desktop
