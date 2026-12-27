@@ -10,3 +10,6 @@
 
 # Local archives
 session-snapback.json
+
+# Landing page (hosted separately; kept local only)
+/landing-page-snapback/

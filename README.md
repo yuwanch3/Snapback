@@ -1,6 +1,8 @@
 <p align="right"><a href="README.en.md">English</a> · <strong>Bahasa Indonesia</strong></p>
 
-# Snapback
+<p align="center">
+  <img src="docs/assets/snapback-banner.png" alt="Snapback — A time machine for your project folder" width="100%">
+</p>
 
 Mesin waktu lokal (*local-first time machine*) untuk vibe coding & multi-agent AI. Snapback memantau folder proyek, menyimpan snapshot terkompresi di luar folder proyek, lalu membiarkan kamu mengembalikan proyek ke titik aman mana pun — penuh, hanya file tertentu, atau membatalkan perubahan satu subagent saja.
 

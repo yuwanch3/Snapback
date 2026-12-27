@@ -1,6 +1,8 @@
 <p align="right"><strong>English</strong> · <a href="README.md">Bahasa Indonesia</a></p>
 
-# Snapback
+<p align="center">
+  <img src="docs/assets/snapback-banner.png" alt="Snapback — A time machine for your project folder" width="100%">
+</p>
 
 A local-first time machine for vibe coding & multi-agent AI. Snapback watches your project folder, stores compressed snapshots outside the project folder, and lets you restore the project to any safe point — completely, only for specific files, or by undoing just one subagent's changes.
 
