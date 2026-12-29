@@ -221,7 +221,7 @@ snapback (CLI / MCP / Desktop)  ──local IPC──▶  snapbackd  ──▶  
   | Windows x64 | `windows-latest` | `x86_64-pc-windows-msvc` | NSIS installer | `snapback-cli-windows-x64.zip` |
   | Windows ARM64 | `windows-11-arm` | `aarch64-pc-windows-msvc` | NSIS installer | `snapback-cli-windows-arm64.zip` |
   | Linux x64 | `ubuntu-22.04` | `x86_64-unknown-linux-gnu` | `.deb`, `.AppImage` | `snapback-cli-linux-x64.tar.gz` |
-  | macOS arm64 | `macos-15` | `aarch64-apple-darwin` | `.dmg` | `snapback-cli-macos-arm64.tar.gz` |
+  | macOS arm64 | `macos-15-intel` (cross-compile) | `aarch64-apple-darwin` | `.dmg` | `snapback-cli-macos-arm64.tar.gz` |
   | macOS x64 | `macos-15-intel` | `x86_64-apple-darwin` | `.dmg` | `snapback-cli-macos-x64.tar.gz` |
 
   All assets are uploaded to the **Releases** tab for that tag, along with `SHA256SUMS.txt`. The Windows installer (NSIS) uses the Snapback app icon for both the setup and uninstaller files (`bundle.windows.nsis.installerIcon` and `uninstallerIcon` in `apps/desktop/src-tauri/tauri.conf.json`).
