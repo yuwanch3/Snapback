@@ -27,6 +27,7 @@ pub mod run_prompt;
 pub mod runs;
 pub mod settings;
 pub mod snapshots;
+pub mod support;
 pub mod text_input;
 pub mod trash;
 pub mod trash_actions;

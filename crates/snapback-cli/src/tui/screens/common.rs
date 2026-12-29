@@ -83,6 +83,18 @@ pub fn selected_row(text: &str, width: u16, theme: &Theme) -> Line<'static> {
 }
 
 pub fn menu_row(selected: bool, text: &str, right: Option<&str>, width: u16, theme: &Theme) -> Line<'static> {
+    menu_row_with_idle(selected, text, right, width, theme, Style::default())
+}
+
+/// Like `menu_row`, but unselected rows use `idle` instead of the default style.
+pub fn menu_row_with_idle(
+    selected: bool,
+    text: &str,
+    right: Option<&str>,
+    width: u16,
+    theme: &Theme,
+    idle: Style,
+) -> Line<'static> {
     if selected {
         let mut full = format!("> {text}");
         if let Some(right) = right {
@@ -106,13 +118,13 @@ pub fn menu_row(selected: bool, text: &str, right: Option<&str>, width: u16, the
                 line.push_str("  ");
                 line.push_str(right);
                 return Line::from(vec![
-                    Span::styled(format!("  {text}"), Style::default()),
+                    Span::styled(format!("  {text}"), idle),
                     Span::styled(line[2 + text.chars().count()..].to_string(), theme.secondary()),
                 ]);
             }
         }
     }
-    line_of(line, Style::default())
+    line_of(line, idle)
 }
 
 /// Wrap plain text to `width` columns (used for `message_for_ai`).

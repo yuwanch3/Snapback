@@ -1001,6 +1001,12 @@ export function useSnapback(t: T, lang: Lang) {
     });
   }, [pushError]);
 
+  const handleOpenSupport = useCallback(() => {
+    void api.openSupportPage().catch((err) => {
+      pushError(tRef.current.toastSupportFailed, err);
+    });
+  }, [pushError]);
+
   const openSettings = useCallback(() => {
     setMcpOpen(false);
     setSettingsOpen(true);
@@ -1127,5 +1133,6 @@ export function useSnapback(t: T, lang: Lang) {
     handleAutostartChange,
     handleGc,
     handleOpenDataDir,
+    handleOpenSupport,
   };
 }

@@ -38,7 +38,8 @@ Everything runs 100% locally and offline: no cloud, no API keys, no LLM. Change 
 - **MCP auto-activation** — as soon as an MCP client connects, `snapback mcp` starts the background daemon and begins watching the project folder in use. Disable with `SNAPBACK_MCP_AUTO_ACTIVATE=0` (or `false|no|off`). Risky folders (drive roots, home directory, system folders) are never auto-watched.
 - **GC & retention** — removes unlabeled snapshots older than 30 days or when the 2 GB/project budget is exceeded; labeled snapshots, **pinned** snapshots (star), and the latest snapshot are always kept; orphaned blobs and old trash are cleaned up.
 - **Tauri v2 desktop app** — toolbar with project picker (including restoring projects removed from Snapback and a remove-project menu), Git branch button, watch status, **Refresh** and **Hidden folders** buttons, **"Create restore point"**, **"Connect AI"** (19 clients), and **"Settings"**; timeline sidebar with **All / Saved / Trash** tabs, collapsible day groups, and custom named time-range separators (stored per project in `localStorage`, empty names use the default label for the language); detail panel with **Changed files** and **Agent sessions** tabs (full restore, per file, or undo a session/subagent) plus move-to-trash actions; colored diff; conflict, active-agent, branch-mismatch (files only or switch branch), permanent-delete confirmation, restore result + copy AI message, rename, branch, and MCP helper dialogs; light/dark/system theme and Indonesian/English language.
-- **Tray & autostart** — closing the desktop window hides it to the tray (the process keeps running and the watcher stays active); the app also starts hidden at sign-in by default (can be disabled in **Settings** without being overwritten on the next launch).
+- **Tray & autostart** - closing the desktop window hides it to the tray (the process keeps running and the watcher stays active); the app also starts hidden at sign-in by default (can be disabled in **Settings** without being overwritten on the next launch).
+- **Support the developer** - a small link in the desktop status bar and a row in the main CLI menu that opens the Saweria page `https://saweria.co/yuwanche` in the default browser; no popups, reminders, or automatic prompts.
 
 ## Repository structure
 
@@ -92,6 +93,7 @@ Run `snapback` without a subcommand in a terminal to open the menu. From there, 
 - **Navigation:** Use `↑`/`↓` or `k`/`j` to select, `Enter` to open, `Esc` to go back, and `q` to quit when not typing. Use `/` to search in lists that support it.
 - **New folders:** Opening the menu does not register a folder. Choose **Watch this folder** to start watching. If there are no snapshots yet, Snapback creates a checkpoint named **Titik awal**. Watching continues after the menu closes.
 - **CLI commands:** The **Command list** copies your selection into the **Run command** prompt so you can review it before running it. **Settings** saves your language and theme preferences.
+- **Support the developer:** the **Support the developer** row (ID: **Dukung developer**) sits in the main menu directly above **Quit**, after **Settings**, in muted text; when selected it uses the same highlight as other items. Selecting it tries to open `https://saweria.co/yuwanche` in the default browser without a shell, then always shows a screen with a thank-you message and the address (so it can be copied on servers/SSH). The text follows the menu language, and `Esc` returns to the main menu.
 
 Scripts can still call subcommands directly. Without a subcommand, Snapback prints help and exits with code `2` if either stdin or stdout is not a terminal, or if `--json` is set.
 
@@ -231,7 +233,7 @@ snapback (CLI / MCP / Desktop)  ──local IPC──▶  snapbackd  ──▶  
 
   Setup instructions for the secrets, encoding commands, verification, and behavior when secrets are missing are in [`docs/release-signing.en.md`](docs/release-signing.en.md). Without `WINDOWS_CERTIFICATE`, the Windows installer status is `NotSigned` and SmartScreen may show an *Unknown publisher* warning; without `APPLE_CERTIFICATE` + notarization, macOS Gatekeeper may block the app. Linux (`.deb`/`.AppImage`) needs no OS signing and is sufficiently verified with `SHA256SUMS.txt` (optional GPG `.asc`).
 
-  To create a release: `git tag v0.5.0 && git push origin v0.5.0`.
+  To create a release: `git tag v0.6.0 && git push origin v0.6.0`.
 
 ## Data locations & configuration
 
@@ -298,6 +300,7 @@ Recognized environment variables:
 Tauri v2 + React 18 + TypeScript + Tailwind. 1280×800 window (minimum 900×640), single page with no scrolling except the snapshot list, file list, diff, and dialog contents.
 
 - **Toolbar**: project picker (active project radio + removed-projects section with **Restore**, **Add folder**, **Stop/Copy watching**, **Remove project from Snapback…**), Git branch button (opens the branch/event dialog), **Refresh** button (refresh watching), **Hidden folders** toggle (persistent per project), **"Create restore point"**, **"Connect AI"**, and **"Settings"** buttons.
+- **Status bar & support**: the bottom status bar shows a **Support the developer** (ID: **Dukung developer**) button on the right before the version (`Support the developer · Snapback 0.6.0`). It matches the version text (`text-2xs text-muted`), uses `<button type="button">` with no background or border, is reachable with Tab, and shows an underline plus `text-fg` on hover/focus. Clicking calls the argument-less Rust `open_support_page` command, which opens `https://saweria.co/yuwanche` in the default browser (Windows `rundll32 url.dll,FileProtocolHandler`, macOS `open`, Linux `xdg-open`); on failure, an error toast includes the address so it can be copied.
 - **Tray & autostart**: clicking the window close button hides the app to the system tray; the daemon and watcher keep running in the background. Previously active processes resume being watched when `snapbackd` starts. The app automatically registers hidden autostart on first sign-in (enabled by default); **Settings** has an autostart toggle that respects the user's choice (not overwritten on subsequent launches).
 - **Timeline sidebar**: **All / Saved / Trash** tabs, snapshots grouped by day newest first; each day group can be collapsed/expanded; users can add named time-range separators (start/end times precise to the minute; overlapping ranges are rejected) that appear as named groups and can also be collapsed; `{collapsed, ranges}` preferences are stored in `localStorage` under a per-project key (`snapback.timeline.v1.<projectKey>`); empty range names use the default label for the active language. The selected point is filled, rows above it are marked `↺ will be undone`, starred and labeled snapshots show their titles; the Trash tab shows deleted checkpoints with their deletion time; Up/Down arrow navigation.
 - **Detail panel**: header (title, time, source, Git branch + short commit, **Save** star, **Name**, **Move to trash** buttons, and **Go back to this point** / **Restore n files**), **Changed files** tab (per-line diff, binary files, mode changes, truncated diff) and **Agent sessions** tab (full, per file, or per subagent; conflicts and active-agent warnings handled via dialogs). The Trash tab has a similar view with **Recover to timeline** and **Delete permanently** buttons.
@@ -318,12 +321,12 @@ Copy-Item ..\..\target\release\snapback.exe src-tauri\binaries\snapback-<target-
 
 Sidecar file name examples on the development machine: `snapback-x86_64-pc-windows-gnu.exe` and `snapback-x86_64-pc-windows-msvc.exe` (both already exist in `apps/desktop/src-tauri/binaries/`). The Tauri Rust shell lives in a separate workspace (`[workspace]` in `apps/desktop/src-tauri/Cargo.toml`) with `snapback` as an `externalBin`; `build.rs` exports `SNAPBACK_TARGET_TRIPLE` from `TARGET`.
 
-Tauri commands used by the frontend (`apps/desktop/src/api.ts` → `src-tauri/src/lib.rs`): `bootstrap`, `list_projects`, `ensure_project`, `watch_project`, `unwatch_project`, `refresh_watch`, `set_watch_hidden`, `list_snapshots`, `list_runs`, `snapshot_diff`, `set_snapshot_pinned`, `set_snapshot_label`, `create_checkpoint`, `restore`, `gc`, `mcp_plan`, `mcp_install`, `set_autostart`, `hide_to_tray`, `open_data_dir`, `list_branches`, `list_branch_events`, `create_branch`, `switch_branch`, `delete_branch`, `list_trashed_snapshots`, `trash_snapshot`, `restore_trashed_snapshot`, `purge_snapshot`, `remove_project`, `restore_project`. Daemon events (`snapshot_created`, `snapshot_updated`, `run_started`, `run_ended`, `restore_completed`, `branch_event_created`, `branch_status_changed`, `snapshot_removed`, `watcher_error`, `projects_changed`) are forwarded to the frontend through the Tauri event `snapback://event`.
+Tauri commands used by the frontend (`apps/desktop/src/api.ts` → `src-tauri/src/lib.rs`): `bootstrap`, `list_projects`, `ensure_project`, `watch_project`, `unwatch_project`, `refresh_watch`, `set_watch_hidden`, `list_snapshots`, `list_runs`, `snapshot_diff`, `set_snapshot_pinned`, `set_snapshot_label`, `create_checkpoint`, `restore`, `gc`, `mcp_plan`, `mcp_install`, `set_autostart`, `hide_to_tray`, `open_data_dir`, `open_support_page`, `list_branches`, `list_branch_events`, `create_branch`, `switch_branch`, `delete_branch`, `list_trashed_snapshots`, `trash_snapshot`, `restore_trashed_snapshot`, `purge_snapshot`, `remove_project`, `restore_project`. Daemon events (`snapshot_created`, `snapshot_updated`, `run_started`, `run_ended`, `restore_completed`, `branch_event_created`, `branch_status_changed`, `snapshot_removed`, `watcher_error`, `projects_changed`) are forwarded to the frontend through the Tauri event `snapback://event`.
 
 ## Testing
 
 ```bash
-cargo test --workspace       # 80 tests (36 CLI unit + 5 MCP integration + 3 protocol unit + 12 core unit + 24 core integration)
+cargo test --workspace       # 84 tests (40 CLI unit + 5 MCP integration + 3 protocol unit + 12 core unit + 24 core integration)
 cd apps/desktop && npm run build
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e-cli.ps1   # CLI + daemon E2E (Windows)
 ```
@@ -334,14 +337,15 @@ Latest verification results on the development machine (Windows, target `x86_64-
 
 | Check | Result |
 |---|---|
-| `cargo test --workspace` | 80 passed, 0 failed (v0.5.0) |
+| `cargo test --workspace` | 84 passed, 0 failed (v0.6.0): 40 CLI unit + 5 MCP integration + 3 protocol unit + 12 core unit + 24 core integration |
 | `scripts\e2e-cli.ps1` | 230/230 passed (Git branches, trash/purge, project removal, 19 MCP clients, hidden folders + watcher refresh) |
-| `npm run build` in `apps/desktop` | passed (`tsc --noEmit` clean + `vite build`, v0.5.0) |
-| `cargo check` Tauri shell (`apps/desktop/src-tauri`, GNU toolchain) | passed (v0.5.0, `Cargo.lock` updated as well) |
+| `npm run build` in `apps/desktop` | passed (`tsc --noEmit` clean + `vite build`, v0.6.0) |
+| `cargo check` Tauri shell (`apps/desktop/src-tauri`, GNU toolchain) | passed (v0.6.0, `Cargo.lock` updated as well) |
+| PTY test of the CLI menu (ID/EN, 100x34 and 60x20) | passed: the muted **Support the developer** / **Dukung developer** row sits above **Quit/Keluar**, the support screen always shows `https://saweria.co/yuwanche` even when the browser fails to open (empty `PATH`), and `Esc` returns to the main menu |
 | Release workflow YAML | valid (`build` + `release` jobs) |
-| Desktop UI test harness (Tauri mock + Chrome CDP) | 463 checks passed, 0 failed for v0.5.0 (Branch & Remove project dialogs; EN/ID, light/dark) |
+| Desktop UI test harness (Tauri mock + Chrome CDP) | 463 checks passed, 0 failed for v0.5.0 (Branch & Remove project dialogs; EN/ID, light/dark); not re-run for v0.6.0 |
 | Screenshot visual checks | 24 v0.5.0 screenshots reviewed (Branches tab, Activity, delete confirmation, new branch form, non-repo/subfolder/empty/detached HEAD states, Remove project dialog) |
-| Local installer bundle (`npx tauri build --debug --bundles nsis --no-sign`, GNU toolchain) | last verified on v0.3.0 (`Snapback_0.3.0_x64-setup.exe`, 58.59 MiB; setup icon matches `snapback-desktop.exe`); v0.5.0 has not been re-bundled on this machine (the installer is built by the release workflow) |
+| Local installer bundle (`npx tauri build --debug --bundles nsis --no-sign`, GNU toolchain) | last verified on v0.3.0 (`Snapback_0.3.0_x64-setup.exe`, 58.59 MiB; setup icon matches `snapback-desktop.exe`); v0.6.0 has not been re-bundled on this machine (the installer is built by the release workflow) |
 
 ## Known limitations
 
@@ -349,7 +353,7 @@ Latest verification results on the development machine (Windows, target `x86_64-
 - Plain-language summaries are deterministic path-pattern heuristics — not semantic code understanding.
 - `UndoRun` relies on the `snap_before`/`snap_after` recorded by Snapback; changes made outside the run window cannot be attributed to a subagent.
 - The `mcp-config` helper writes to each client's standard config location; for clients outside the list, copy the examples in `docs/mcp-configs.en.md`.
-- The Tauri desktop app requires WebView2 (Windows) / WebKitGTK (Linux) tooling to build; see *Desktop app*. Verified on this machine for v0.5.0: `cargo test --workspace` 80/80 passed, `scripts\e2e-cli.ps1` 230/230 passed, `npm run build` passed, and `cargo check` for the Tauri shell (`apps/desktop/src-tauri`) passed. The dialog-specific v0.5.0 UI harness (Tauri mock + Chrome CDP) passed 463 checks with 24 screenshots reviewed. The local NSIS installer bundle (`Snapback_0.3.0_x64-setup.exe`) has not been rebuilt for v0.5.0; the release installer is built by the release workflow. Release installers are signed only when signing secrets are configured; without them, Windows SmartScreen may show an *Unknown publisher* warning (installer status `NotSigned`), macOS Gatekeeper may block the app, while Linux needs no OS signing (see [`docs/release-signing.en.md`](docs/release-signing.en.md)). The Tauri library uses `crate-type = ["staticlib", "rlib"]` (no `cdylib`) so it can link with GNU ld on Windows.
+- The Tauri desktop app requires WebView2 (Windows) / WebKitGTK (Linux) tooling to build; see *Desktop app*. Verified on this machine for v0.6.0: `cargo test --workspace` 84/84 passed, `scripts\e2e-cli.ps1` 230/230 passed, `npm run build` passed, `cargo check` for the Tauri shell (`apps/desktop/src-tauri`) passed, and a PTY test of the CLI support menu passed (ID/EN, compact sizes, browser failure, `Esc` back). The dialog-specific v0.5.0 UI harness (Tauri mock + Chrome CDP) passed 463 checks with 24 screenshots reviewed (not re-run for v0.6.0). The local NSIS installer bundle (`Snapback_0.3.0_x64-setup.exe`) has not been rebuilt for v0.6.0; the release installer is built by the release workflow. Release installers are signed only when signing secrets are configured; without them, Windows SmartScreen may show an *Unknown publisher* warning (installer status `NotSigned`), macOS Gatekeeper may block the app, while Linux needs no OS signing (see [`docs/release-signing.en.md`](docs/release-signing.en.md)). The Tauri library uses `crate-type = ["staticlib", "rlib"]` (no `cdylib`) so it can link with GNU ld on Windows.
 - `session-snapback.json` at the root is only an OpenCode session export archive and is not read by Snapback.
 
 ## License

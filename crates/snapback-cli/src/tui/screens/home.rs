@@ -1,6 +1,6 @@
 //! Main menu (CLI 1) and unwatched-folder / risky-folder variants (CLI 2/4).
 
-use super::common::{draw_lines, line_of, menu_row, move_sel, window};
+use super::common::{draw_lines, line_of, menu_row_with_idle, move_sel, window};
 use super::notice::Tone;
 use super::text_input::TextInputKind;
 use crate::tui::actions::{self, display_path};
@@ -25,6 +25,7 @@ enum Row {
     Run,
     Commands,
     Settings,
+    Support,
     Quit,
 }
 
@@ -95,6 +96,7 @@ impl HomeScreen {
         rows.push((Row::Run, "Jalankan perintah", "Run a command", None));
         rows.push((Row::Commands, "Daftar perintah", "Command list", None));
         rows.push((Row::Settings, "Pengaturan", "Settings", None));
+        rows.push((Row::Support, "Dukung developer", "Support the developer", None));
         rows.push((Row::Quit, "Keluar", "Quit", None));
         rows
     }
@@ -218,6 +220,11 @@ impl HomeScreen {
             }
             Row::Settings => {
                 app.open_settings();
+                Nav::Stay
+            }
+            Row::Support => {
+                actions::open_support_page();
+                app.open_support();
                 Nav::Stay
             }
             Row::Quit => Nav::Close,
@@ -419,12 +426,18 @@ impl Screen for HomeScreen {
         for (index, (row, id_label, en_label, _)) in rows.iter().enumerate().skip(start).take(end.saturating_sub(start)) {
             let label = tr(lang, id_label, en_label);
             let note = self.note_for(*row, lang);
-            lines.push(menu_row(
+            let idle = if *row == Row::Support {
+                theme.secondary()
+            } else {
+                ratatui::style::Style::default()
+            };
+            lines.push(menu_row_with_idle(
                 index == self.sel,
                 label,
                 note.as_deref(),
                 area.width,
                 theme,
+                idle,
             ));
         }
         draw_lines(buf, area, lines);

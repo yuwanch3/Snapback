@@ -39,6 +39,7 @@ Semua berjalan 100% lokal dan offline: tanpa cloud, tanpa API key, tanpa LLM. Ri
 - **GC & retensi** — hapus snapshot tak berlabel yang lebih tua dari 30 hari atau saat anggaran 2 GB/proyek terlampaui; snapshot berlabel, snapshot yang **disimpan permanen** (bintang), dan snapshot terbaru selalu dipertahankan; blob yatim dan trash lama dibersihkan.
 - **Aplikasi desktop Tauri v2** — toolbar dengan pemilih proyek (termasuk memulihkan proyek yang dihapus dari Snapback dan menu hapus proyek), tombol branch Git, status pemantauan, tombol **Segarkan** dan **Folder tersembunyi**, tombol **"Buat titik aman"**, **"Hubungkan AI"** (19 klien), dan **"Pengaturan"**; sidebar rel waktu dengan tab **Semua / Disimpan / Sampah**, grup hari yang bisa diciutkan, dan pemisah rentang waktu bernama buatan sendiri (disimpan per proyek di `localStorage`, nama kosong memakai label default sesuai bahasa); panel detail dengan tab **File berubah** dan **Sesi agent** (restore penuh, per file, atau batalkan sesi/subagent) serta aksi hapus ke sampah; diff berwarna; dialog konflik, peringatan agent aktif, peringatan beda branch (file saja atau pindah branch), konfirmasi hapus permanen, hasil pemulihan + salin pesan AI, ubah nama, dialog branch, dan helper MCP; tema terang/gelap/ikut sistem serta bahasa Indonesia/English.
 - **Tray & autostart** — menutup jendela desktop menyembunyikannya ke tray (proses tetap berjalan dan watcher tetap aktif); aplikasi juga otomatis berjalan tersembunyi saat sign-in (default aktif, bisa dimatikan di **Pengaturan** tanpa ditimpa ulang saat peluncuran berikutnya).
+- **Dukung developer** - tautan kecil di status bar desktop dan baris menu CLI utama yang membuka halaman Saweria `https://saweria.co/yuwanche` di browser bawaan; tidak ada popup, pengingat, atau ajakan otomatis.
 
 ## Struktur repositori
 
@@ -92,6 +93,7 @@ Jalankan `snapback` tanpa subperintah dari terminal untuk membuka menu. Dari san
 - **Navigasi:** `↑`/`↓` atau `k`/`j` untuk memilih, `Enter` untuk membuka, `Esc` untuk kembali, dan `q` untuk keluar saat tidak sedang mengetik. Gunakan `/` untuk mencari di daftar yang mendukung pencarian.
 - **Folder baru:** membuka menu tidak mendaftarkan folder. Pilih **Pantau folder ini** untuk mulai memantau. Jika belum ada snapshot, Snapback membuat checkpoint **Titik awal**. Pemantauan tetap berjalan setelah menu ditutup.
 - **Perintah CLI:** **Daftar perintah** menyalin pilihan ke prompt **Jalankan perintah** agar bisa ditinjau sebelum dijalankan. **Pengaturan** menyimpan pilihan bahasa dan tema.
+- **Dukung developer:** baris **Dukung developer** (EN: **Support the developer**) ada di menu utama tepat di atas **Keluar**, setelah **Pengaturan**, dengan teks redup; saat dipilih sorotannya sama dengan item lain. Memilihnya mencoba membuka `https://saweria.co/yuwanche` di browser bawaan tanpa shell, lalu selalu menampilkan layar berisi ucapan terima kasih dan alamat tersebut (agar bisa disalin di server/SSH). Teks mengikuti bahasa menu, dan `Esc` kembali ke menu utama.
 
 Subperintah tetap bisa dipakai langsung dalam skrip. Tanpa subperintah, jika stdin atau stdout bukan terminal, atau jika memakai `--json`, Snapback mencetak bantuan dan keluar dengan kode `2`.
 
@@ -231,7 +233,7 @@ snapback (CLI / MCP / Desktop)  ──IPC lokal──▶  snapbackd  ──▶  
 
   Panduan penyiapan secret, perintah encoding, verifikasi, dan perilaku saat secret tidak lengkap ada di [`docs/release-signing.md`](docs/release-signing.md). Tanpa `WINDOWS_CERTIFICATE`, installer Windows berstatus `NotSigned` dan SmartScreen dapat menampilkan peringatan *Unknown publisher*; tanpa `APPLE_CERTIFICATE` + notarization, macOS Gatekeeper dapat memblokir aplikasi. Linux (`.deb`/`.AppImage`) tidak memerlukan tanda tangan OS dan cukup diverifikasi dengan `SHA256SUMS.txt` (opsional `.asc` GPG).
 
-Untuk membuat rilis: `git tag v0.5.0 && git push origin v0.5.0`.
+Untuk membuat rilis: `git tag v0.6.0 && git push origin v0.6.0`.
 
 ## Lokasi data & konfigurasi
 
@@ -298,6 +300,7 @@ Variabel lingkungan yang dikenali:
 Tauri v2 + React 18 + TypeScript + Tailwind. Jendela 1280×800 (minimum 900×640), satu halaman tanpa scroll kecuali daftar snapshot, daftar file, diff, dan isi dialog.
 
 - **Toolbar**: pemilih proyek (radio proyek aktif + bagian proyek terhapus dengan tombol **Pulihkan**, **Tambah folder**, **Berhenti/Salin memantau**, **Hapus proyek dari Snapback…**), tombol branch Git (membuka dialog branch/event), tombol **Segarkan** (refresh watching), toggle **Folder tersembunyi** (persisten per proyek), tombol **"Buat titik aman"**, **"Hubungkan AI"**, dan **"Pengaturan"**.
+- **Status bar & dukungan**: status bar paling bawah menampilkan tombol **Dukung developer** (EN: **Support the developer**) di sisi kanan sebelum versi (`Dukung developer · Snapback 0.6.0`). Gayanya sama dengan teks versi (`text-2xs text-muted`), berupa `<button type="button">` tanpa latar dan bingkai, bisa dijangkau dengan Tab, serta bergaris bawah dan berubah ke `text-fg` saat hover/fokus. Klik memanggil command Rust `open_support_page` tanpa parameter yang membuka `https://saweria.co/yuwanche` di browser bawaan (Windows `rundll32 url.dll,FileProtocolHandler`, macOS `open`, Linux `xdg-open`); bila gagal, toast error memuat alamat itu agar bisa disalin.
 - **Tray & autostart**: menekan tombol tutup jendela menyembunyikan aplikasi ke system tray; daemon dan watcher tetap berjalan di latar. Proses yang sebelumnya aktif dilanjutkan pemantauannya saat `snapbackd` start. Aplikasi otomatis terdaftar autostart tersembunyi saat sign-in pertama kali (default aktif); **Pengaturan** punya toggle autostart yang menghormati pilihan pengguna (tidak ditimpa ulang di peluncuran berikutnya).
 - **Sidebar rel waktu**: tab **Semua / Disimpan / Sampah**, snapshot dikelompokkan per hari dari yang terbaru; setiap grup hari bisa diciutkan/dibentangkan; pengguna dapat menambah pemisah rentang waktu bernama (jam mulai/selesai presisi menit, rentang tumpang tindih ditolak) yang tampil sebagai grup bernama dan juga bisa diciutkan; preferensi `{collapsed, ranges}` disimpan di `localStorage` dengan kunci per proyek (`snapback.timeline.v1.<projectKey>`); nama rentang kosong memakai label default yang mengikuti bahasa aktif. Titik terpilih terisi, baris di atasnya diberi tanda `↺ akan dibatalkan`, snapshot berbintang dan berlabel tampil dengan judulnya; tab Sampah menampilkan checkpoint terhapus beserta waktu penghapusan; navigasi panah Atas/Bawah.
 - **Panel detail**: header (judul, waktu, sumber, branch Git + commit singkat, tombol **Simpan** bintang, **Beri nama**, **Hapus** ke sampah, dan **Kembali ke titik ini** / **Pulihkan n file**), tab **File berubah** (diff per baris, file biner, perubahan mode, diff terpotong) dan **Sesi agent** (penuh, per file, atau per subagent; konflik dan peringatan agent aktif ditangani lewat dialog). Tab Sampah punya tampilan serupa dengan tombol **Pulihkan dari sampah** dan **Hapus permanen**.
@@ -318,12 +321,12 @@ Copy-Item ..\..\target\release\snapback.exe src-tauri\binaries\snapback-<target-
 
 Contoh nama file sidecar di mesin pengembangan: `snapback-x86_64-pc-windows-gnu.exe` dan `snapback-x86_64-pc-windows-msvc.exe` (keduanya sudah ada di `apps/desktop/src-tauri/binaries/`). Rust shell Tauri berada di workspace terpisah (`[workspace]` di `apps/desktop/src-tauri/Cargo.toml`) dengan `snapback` sebagai `externalBin`; `build.rs` mengekspor `SNAPBACK_TARGET_TRIPLE` dari `TARGET`.
 
-Command Tauri yang dipakai frontend (`apps/desktop/src/api.ts` → `src-tauri/src/lib.rs`): `bootstrap`, `list_projects`, `ensure_project`, `watch_project`, `unwatch_project`, `refresh_watch`, `set_watch_hidden`, `list_snapshots`, `list_runs`, `snapshot_diff`, `set_snapshot_pinned`, `set_snapshot_label`, `create_checkpoint`, `restore`, `gc`, `mcp_plan`, `mcp_install`, `set_autostart`, `hide_to_tray`, `open_data_dir`, `list_branches`, `list_branch_events`, `create_branch`, `switch_branch`, `delete_branch`, `list_trashed_snapshots`, `trash_snapshot`, `restore_trashed_snapshot`, `purge_snapshot`, `remove_project`, `restore_project`. Event daemon (`snapshot_created`, `snapshot_updated`, `run_started`, `run_ended`, `restore_completed`, `branch_event_created`, `branch_status_changed`, `snapshot_removed`, `watcher_error`, `projects_changed`) diteruskan ke frontend lewat event Tauri `snapback://event`.
+Command Tauri yang dipakai frontend (`apps/desktop/src/api.ts` → `src-tauri/src/lib.rs`): `bootstrap`, `list_projects`, `ensure_project`, `watch_project`, `unwatch_project`, `refresh_watch`, `set_watch_hidden`, `list_snapshots`, `list_runs`, `snapshot_diff`, `set_snapshot_pinned`, `set_snapshot_label`, `create_checkpoint`, `restore`, `gc`, `mcp_plan`, `mcp_install`, `set_autostart`, `hide_to_tray`, `open_data_dir`, `open_support_page`, `list_branches`, `list_branch_events`, `create_branch`, `switch_branch`, `delete_branch`, `list_trashed_snapshots`, `trash_snapshot`, `restore_trashed_snapshot`, `purge_snapshot`, `remove_project`, `restore_project`. Event daemon (`snapshot_created`, `snapshot_updated`, `run_started`, `run_ended`, `restore_completed`, `branch_event_created`, `branch_status_changed`, `snapshot_removed`, `watcher_error`, `projects_changed`) diteruskan ke frontend lewat event Tauri `snapback://event`.
 
 ## Pengujian
 
 ```bash
-cargo test --workspace       # 80 test (36 unit CLI + 5 integrasi MCP + 3 unit protocol + 12 unit core + 24 integrasi core)
+cargo test --workspace       # 84 test (40 unit CLI + 5 integrasi MCP + 3 unit protocol + 12 unit core + 24 integrasi core)
 cd apps/desktop && npm run build
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e-cli.ps1   # E2E CLI + daemon (Windows)
 ```
@@ -334,14 +337,15 @@ Hasil verifikasi terakhir di mesin pengembangan (Windows, target `x86_64-pc-wind
 
 | Pemeriksaan | Hasil |
 |---|---|
-| `cargo test --workspace` | 80 lulus, 0 gagal (v0.5.0) |
+| `cargo test --workspace` | 84 lulus, 0 gagal (v0.6.0): 40 unit CLI + 5 integrasi MCP + 3 unit protocol + 12 unit core + 24 integrasi core |
 | `scripts\e2e-cli.ps1` | 230/230 lulus (branch Git, sampah/purge, hapus proyek, 19 klien MCP, folder tersembunyi + refresh watcher) |
-| `npm run build` di `apps/desktop` | lulus (`tsc --noEmit` bersih + `vite build`, v0.5.0) |
-| `cargo check` shell Tauri (`apps/desktop/src-tauri`, toolchain GNU) | lulus (v0.5.0, `Cargo.lock` ikut diperbarui) |
+| `npm run build` di `apps/desktop` | lulus (`tsc --noEmit` bersih + `vite build`, v0.6.0) |
+| `cargo check` shell Tauri (`apps/desktop/src-tauri`, toolchain GNU) | lulus (v0.6.0, `Cargo.lock` ikut diperbarui) |
+| Uji PTY menu CLI (ID/EN, 100x34 dan 60x20) | lulus: baris **Dukung developer** / **Support the developer** tampil redup di atas **Keluar/Quit**, layar dukungan selalu menampilkan `https://saweria.co/yuwanche` walau browser gagal dibuka (`PATH` kosong), dan `Esc` kembali ke menu utama |
 | YAML workflow rilis | valid (job `build` + `release`) |
-| Harness uji UI desktop (mock Tauri + Chrome CDP) | 463 check lulus, 0 gagal untuk v0.5.0 (dialog Branch & Hapus proyek; EN/ID, terang/gelap) |
+| Harness uji UI desktop (mock Tauri + Chrome CDP) | 463 check lulus, 0 gagal untuk v0.5.0 (dialog Branch & Hapus proyek; EN/ID, terang/gelap); tidak dijalankan ulang untuk v0.6.0 |
 | Pemeriksaan visual screenshot | 24 screenshot v0.5.0 ditinjau (tab Daftar, Aktivitas, konfirmasi hapus, form branch baru, keadaan non-repo/subfolder/kosong/HEAD terlepas, dialog Hapus proyek) |
-| Bundel installer lokal (`npx tauri build --debug --bundles nsis --no-sign`, toolchain GNU) | terakhir diverifikasi pada v0.3.0 (`Snapback_0.3.0_x64-setup.exe`, 58,59 MiB; ikon setup identik dengan ikon `snapback-desktop.exe`); v0.5.0 belum dibundel ulang di mesin ini (installer dibangun oleh workflow rilis) |
+| Bundel installer lokal (`npx tauri build --debug --bundles nsis --no-sign`, toolchain GNU) | terakhir diverifikasi pada v0.3.0 (`Snapback_0.3.0_x64-setup.exe`, 58,59 MiB; ikon setup identik dengan ikon `snapback-desktop.exe`); v0.6.0 belum dibundel ulang di mesin ini (installer dibangun oleh workflow rilis) |
 
 ## Batasan yang diketahui
 
@@ -349,7 +353,7 @@ Hasil verifikasi terakhir di mesin pengembangan (Windows, target `x86_64-pc-wind
 - Ringkasan bahasa manusia bersifat heuristik deterministik berbasis pola path — bukan pemahaman semantik kode.
 - `UndoRun` mengandalkan `snap_before`/`snap_after` yang direkam Snapback; perubahan yang terjadi di luar jendela run tidak bisa diatribusikan ke subagent.
 - Helper `mcp-config` menulis ke lokasi config standar per client; untuk client di luar daftar, salin contoh di `docs/mcp-configs.md`.
-- Aplikasi desktop Tauri memerlukan toolchain WebView2 (Windows) / WebKitGTK (Linux) untuk dibangun; lihat bagian *Aplikasi desktop*. Sudah diverifikasi di mesin ini untuk v0.5.0: `cargo test --workspace` 80/80 lulus, `scripts\e2e-cli.ps1` 230/230 lulus, `npm run build` lulus, dan `cargo check` shell Tauri (`apps/desktop/src-tauri`) lulus. Harness UI khusus dialog v0.5.0 (mock Tauri + Chrome CDP) lulus 463 check dengan 24 screenshot yang ditinjau. Bundel installer NSIS lokal (`Snapback_0.3.0_x64-setup.exe`) belum dibuat ulang untuk v0.5.0; installer rilis dibangun oleh workflow rilis. Installer rilis ditandatangani hanya bila secret signing diisi; tanpa itu Windows SmartScreen dapat menampilkan peringatan *Unknown publisher* (installer berstatus `NotSigned`), macOS Gatekeeper dapat memblokir aplikasi, sedangkan Linux tidak memerlukan tanda tangan OS (lihat [`docs/release-signing.md`](docs/release-signing.md)). Library Tauri memakai `crate-type = ["staticlib", "rlib"]` (tanpa `cdylib`) agar bisa ditautkan dengan GNU ld di Windows.
+- Aplikasi desktop Tauri memerlukan toolchain WebView2 (Windows) / WebKitGTK (Linux) untuk dibangun; lihat bagian *Aplikasi desktop*. Sudah diverifikasi di mesin ini untuk v0.6.0: `cargo test --workspace` 84/84 lulus, `scripts\e2e-cli.ps1` 230/230 lulus, `npm run build` lulus, `cargo check` shell Tauri (`apps/desktop/src-tauri`) lulus, dan uji PTY menu dukungan CLI lulus (ID/EN, layar kecil, browser gagal, `Esc` kembali). Harness UI khusus dialog v0.5.0 (mock Tauri + Chrome CDP) lulus 463 check dengan 24 screenshot yang ditinjau (tidak dijalankan ulang untuk v0.6.0). Bundel installer NSIS lokal (`Snapback_0.3.0_x64-setup.exe`) belum dibuat ulang untuk v0.6.0; installer rilis dibangun oleh workflow rilis. Installer rilis ditandatangani hanya bila secret signing diisi; tanpa itu Windows SmartScreen dapat menampilkan peringatan *Unknown publisher* (installer berstatus `NotSigned`), macOS Gatekeeper dapat memblokir aplikasi, sedangkan Linux tidak memerlukan tanda tangan OS (lihat [`docs/release-signing.md`](docs/release-signing.md)). Library Tauri memakai `crate-type = ["staticlib", "rlib"]` (tanpa `cdylib`) agar bisa ditautkan dengan GNU ld di Windows.
 - `session-snapback.json` di root hanyalah arsip export session OpenCode dan tidak dibaca oleh Snapback.
 
 ## Lisensi

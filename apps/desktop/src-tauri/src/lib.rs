@@ -24,6 +24,9 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 
+/// Owner's Saweria page. Hardcoded on purpose: the webview never supplies a URL.
+const SUPPORT_URL: &str = "https://saweria.co/yuwanche";
+
 /// Clients supported by `snapback mcp-config`; kept in sync with the CLI.
 const MCP_CLIENTS: [(&str, &str); 19] = [
     ("claude-desktop", "Claude Desktop"),
@@ -727,6 +730,41 @@ fn open_in_file_manager(dir: &Path) -> Result<(), String> {
         .map_err(|err| format!("gagal membuka folder data: {err}"))
 }
 
+#[tauri::command]
+async fn open_support_page() -> Result<(), String> {
+    blocking(|| open_in_browser(SUPPORT_URL)).await
+}
+
+fn open_in_browser(url: &str) -> Result<(), String> {
+    let mut command;
+    #[cfg(target_os = "windows")]
+    {
+        command = Command::new("rundll32");
+        command.args(["url.dll,FileProtocolHandler", url]);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        command = Command::new("open");
+        command.arg(url);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        command = Command::new("xdg-open");
+        command.arg(url);
+    }
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("{url} ({err})"))?;
+    std::thread::spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Tray + window behaviour
 // ---------------------------------------------------------------------------
@@ -941,6 +979,7 @@ pub fn run() {
             set_autostart,
             hide_to_tray,
             open_data_dir,
+            open_support_page,
         ])
         .build(tauri::generate_context!())
         .expect("gagal membangun aplikasi Snapback")

@@ -24,6 +24,7 @@ use super::screens::run_prompt::{RunPromptScreen, SuspendSpec};
 use super::screens::runs::RunsScreen;
 use super::screens::settings::SettingsScreen;
 use super::screens::snapshots::SnapshotsScreen;
+use super::screens::support::SupportScreen;
 use super::screens::text_input::{TextInputKind, TextInputScreen};
 use super::screens::trash::TrashScreen;
 use super::screens::trash_actions::TrashActionsScreen;
@@ -637,6 +638,11 @@ impl App {
     pub fn open_settings(&mut self) {
         let id = self.new_id();
         self.deferred_push(Box::new(SettingsScreen::new(id)));
+    }
+
+    pub fn open_support(&mut self) {
+        let id = self.new_id();
+        self.deferred_push(Box::new(SupportScreen::new(id)));
     }
 
     pub fn request_suspend(&mut self, spec: SuspendSpec) {

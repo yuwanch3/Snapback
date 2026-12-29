@@ -41,6 +41,7 @@ export const en: T = {
   // Toolbar
   checkpoint: "Create restore point",
   footer: "Stored locally · a backup is made automatically before every restore",
+  supportDeveloper: "Support the developer",
   checkpointTitle: "Create a manual restore point now",
   connect: "Connect AI",
   settings: "Settings",
@@ -249,6 +250,7 @@ export const en: T = {
   toastAutostartFailed: "Couldn't change autostart setting",
   toastGcDone: (snapshots, blobs) => `Cleanup finished: ${snapshots} ${snapshots === 1 ? "point" : "points"} and ${blobs} ${blobs === 1 ? "blob" : "blobs"} removed.`,
   toastOpenDataDirFailed: "Couldn't open data folder",
+  toastSupportFailed: "Couldn't open the support page",
   pickerDesktopOnly: "The folder picker is only available in the Snapback desktop app.",
   pickDialogTitle: "Choose a project folder to watch",
   pickFolderFailed: "Couldn't open the folder dialog",

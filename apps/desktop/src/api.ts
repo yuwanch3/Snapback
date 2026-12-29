@@ -78,6 +78,7 @@ export const api = {
   setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
   hideToTray: () => invoke<void>("hide_to_tray"),
   openDataDir: () => invoke<void>("open_data_dir"),
+  openSupportPage: () => invoke<void>("open_support_page"),
 };
 
 /** Subscribe to daemon push events forwarded by the Tauri bridge. */

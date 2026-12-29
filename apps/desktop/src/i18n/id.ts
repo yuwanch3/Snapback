@@ -39,6 +39,7 @@ export const id = {
   // Toolbar
   checkpoint: "Buat titik aman",
   footer: "Tersimpan lokal · cadangan otomatis dibuat sebelum setiap pemulihan",
+  supportDeveloper: "Dukung developer",
   checkpointTitle: "Buat titik aman manual sekarang",
   connect: "Hubungkan AI",
   settings: "Pengaturan",
@@ -248,6 +249,7 @@ export const id = {
   toastAutostartFailed: "Gagal mengubah pengaturan autostart",
   toastGcDone: (snapshots: number, blobs: number) => `Pembersihan selesai: ${snapshots} titik dan ${blobs} blob dihapus.`,
   toastOpenDataDirFailed: "Gagal membuka folder data",
+  toastSupportFailed: "Gagal membuka halaman dukungan",
   pickerDesktopOnly: "Pemilih folder hanya tersedia di aplikasi desktop Snapback.",
   pickDialogTitle: "Pilih folder proyek untuk dipantau",
   pickFolderFailed: "Tidak bisa membuka dialog folder",

@@ -245,6 +245,127 @@ mod tests {
         assert!(text.contains("Perintah setara: snapback watch"), "text:\n{text}");
     }
 
+    fn draw_text(app: &mut App, width: u16, height: u16) -> (String, ratatui::buffer::Buffer) {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        (buffer_text(&terminal), terminal.backend().buffer().clone())
+    }
+
+    fn watched_project() -> snapback_protocol::ProjectInfo {
+        snapback_protocol::ProjectInfo {
+            id: "p1".to_string(),
+            name: "toko-online".to_string(),
+            root_path: "C:\\proyek\\toko-online".to_string(),
+            created_at: 1,
+            watched: true,
+            active_agent: None,
+            last_activity_ms: Some(chrono::Utc::now().timestamp_millis() - 120_000),
+            snapshot_count: 42,
+            active_runs: 0,
+            latest_summary: Some("Mengubah 3 file kode".to_string()),
+            deleted_at: None,
+            watch_hidden: false,
+        }
+    }
+
+    #[test]
+    fn support_row_sits_between_settings_and_quit() {
+        use crate::tui::i18n::Lang;
+        for lang in [Lang::Id, Lang::En] {
+            let (settings, support, quit) = match lang {
+                Lang::Id => ("Pengaturan", "Dukung developer", "Keluar"),
+                Lang::En => ("Settings", "Support the developer", "Quit"),
+            };
+            let mut apps = [
+                App::new_for_test(std::path::PathBuf::from("/tmp/unwatched"), None),
+                App::new_for_test(
+                    std::path::PathBuf::from("C:\\proyek\\toko-online"),
+                    Some(watched_project()),
+                ),
+            ];
+            for app in apps.iter_mut() {
+                app.lang = lang;
+                for (width, height) in [(100, 34), (60, 20)] {
+                    let (text, _) = draw_text(app, width, height);
+                    let s = text.find(settings).unwrap_or_else(|| panic!("no settings:\n{text}"));
+                    let d = text.find(support).unwrap_or_else(|| panic!("no support:\n{text}"));
+                    let q = text.find(quit).unwrap_or_else(|| panic!("no quit:\n{text}"));
+                    assert!(s < d && d < q, "order wrong at {width}x{height}:\n{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn support_row_is_muted_unselected_and_highlighted_when_selected() {
+        use crate::tui::i18n::Lang;
+        use ratatui::style::Color;
+        let mut app = App::new_for_test(std::path::PathBuf::from("/tmp/support-style"), None);
+        app.lang = Lang::Id;
+        let (text, buffer) = draw_text(&mut app, 100, 34);
+        let (row, col) = text
+            .lines()
+            .enumerate()
+            .find_map(|(y, line)| line.find("Dukung developer").map(|x| (y, x)))
+            .expect("support row");
+        // Two leading spaces before the label; unselected uses secondary (muted).
+        let cell = &buffer[(col as u16 + 2, row as u16)];
+        assert_eq!(cell.style().fg, Some(Color::Rgb(0x8F, 0x8D, 0x88)), "muted style");
+
+        for _ in 0..7 {
+            app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        let (text, buffer) = draw_text(&mut app, 100, 34);
+        let (row, col) = text
+            .lines()
+            .enumerate()
+            .find_map(|(y, line)| line.find("> Dukung developer").map(|x| (y, x)))
+            .expect("selected support row");
+        let cell = &buffer[(col as u16 + 2, row as u16)];
+        assert_eq!(cell.style().fg, Some(Color::Rgb(0x14, 0x14, 0x13)), "selected fg");
+        assert_eq!(cell.style().bg, Some(Color::Rgb(0xF0, 0x96, 0x4A)), "selected bg");
+    }
+
+    #[test]
+    fn support_screen_shows_address_in_both_languages_and_esc_returns() {
+        use crate::tui::i18n::Lang;
+        let mut app = App::new_for_test(std::path::PathBuf::from("/tmp/support"), None);
+        app.lang = Lang::Id;
+        app.open_support();
+        // Any key on Home drains the deferred push.
+        app.handle_key(KeyEvent::new(KeyCode::F(12), KeyModifiers::NONE));
+        let (text, _) = draw_text(&mut app, 100, 34);
+        assert!(text.contains("Terima kasih sudah mendukung Snapback."), "text:\n{text}");
+        assert!(text.contains(crate::tui::actions::SUPPORT_URL), "text:\n{text}");
+        assert!(
+            text.contains("Kalau browser tidak terbuka, salin alamat di atas."),
+            "text:\n{text}"
+        );
+        assert!(text.contains("Esc kembali"), "text:\n{text}");
+
+        app.lang = Lang::En;
+        let (text, _) = draw_text(&mut app, 100, 34);
+        assert!(text.contains("Support the developer"), "text:\n{text}");
+        assert!(text.contains("Thank you for supporting Snapback."), "text:\n{text}");
+        assert!(text.contains(crate::tui::actions::SUPPORT_URL), "text:\n{text}");
+        assert!(
+            text.contains("If the browser doesn't open, copy the address above."),
+            "text:\n{text}"
+        );
+        assert!(text.contains("Esc back"), "text:\n{text}");
+
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        let (text, _) = draw_text(&mut app, 100, 34);
+        assert!(text.contains("Main menu"), "text:\n{text}");
+        assert!(!text.contains("Thank you for supporting Snapback."), "text:\n{text}");
+    }
+
+    #[test]
+    fn support_url_is_fixed() {
+        assert_eq!(crate::tui::actions::SUPPORT_URL, "https://saweria.co/yuwanche");
+    }
+
     #[test]
     fn no_key_q_quits_and_ctrl_c_quits() {
         let mut app = App::new_for_test(std::path::PathBuf::from("/tmp/x"), None);

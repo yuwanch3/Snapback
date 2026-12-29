@@ -9,6 +9,42 @@ use snapback_protocol::{
     RestoreResult, RestoreScope, RunInfo, Snapshot, SnapshotDiff, SnapshotPurgeResult,
 };
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Fixed support page. Deliberately hardcoded: never read from config, args,
+/// or any interactive input.
+pub const SUPPORT_URL: &str = "https://saweria.co/yuwanche";
+
+/// Try to open the support page in the default browser. Best effort only:
+/// failures are ignored because the support screen always shows the address.
+pub fn open_support_page() {
+    let mut command;
+    #[cfg(target_os = "windows")]
+    {
+        command = Command::new("rundll32");
+        command.args(["url.dll,FileProtocolHandler", SUPPORT_URL]);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        command = Command::new("open");
+        command.arg(SUPPORT_URL);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        command = Command::new("xdg-open");
+        command.arg(SUPPORT_URL);
+    }
+    if let Ok(mut child) = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
 
 pub fn request(req: &DaemonRequest) -> Result<DaemonResponse, String> {
     request_auto(req).map_err(|err| format!("gagal menghubungi snapbackd: {err}"))
