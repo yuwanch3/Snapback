@@ -107,6 +107,10 @@ cargo build --workspace --release    # release: target/release/...
 
 Jalankan `snapback` tanpa subperintah dari terminal untuk membuka menu. Dari sana, kamu bisa memilih folder, mulai memantau, membuat dan memulihkan checkpoint, mengelola proyek, atau memasang konfigurasi MCP untuk aplikasi AI.
 
+<p align="center">
+  <img src="docs/assets/cli-menu.png" alt="Menu utama Snapback di terminal: pantau folder, hubungkan AI, jalankan perintah, dan pengaturan" width="480">
+</p>
+
 - **Navigasi:** `↑`/`↓` atau `k`/`j` untuk memilih, `Enter` untuk membuka, `Esc` untuk kembali, dan `q` untuk keluar saat tidak sedang mengetik. Gunakan `/` untuk mencari di daftar yang mendukung pencarian.
 - **Folder baru:** membuka menu tidak mendaftarkan folder. Pilih **Pantau folder ini** untuk mulai memantau. Jika belum ada snapshot, Snapback membuat checkpoint **Titik awal**. Pemantauan tetap berjalan setelah menu ditutup.
 - **Perintah CLI:** **Daftar perintah** menyalin pilihan ke prompt **Jalankan perintah** agar bisa ditinjau sebelum dijalankan. **Pengaturan** menyimpan pilihan bahasa dan tema.

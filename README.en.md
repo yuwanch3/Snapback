@@ -107,6 +107,10 @@ cargo build --workspace --release    # release: target/release/...
 
 Run `snapback` without a subcommand in a terminal to open the menu. From there, you can choose a folder, start watching it, create and restore checkpoints, manage projects, or install MCP configuration for AI apps.
 
+<p align="center">
+  <img src="docs/assets/cli-menu.png" alt="Snapback's main menu in a terminal: watch a folder, connect AI, run a command, and settings" width="480">
+</p>
+
 - **Navigation:** Use `↑`/`↓` or `k`/`j` to select, `Enter` to open, `Esc` to go back, and `q` to quit when not typing. Use `/` to search in lists that support it.
 - **New folders:** Opening the menu does not register a folder. Choose **Watch this folder** to start watching. If there are no snapshots yet, Snapback creates a checkpoint named **Titik awal**. Watching continues after the menu closes.
 - **CLI commands:** The **Command list** copies your selection into the **Run command** prompt so you can review it before running it. **Settings** saves your language and theme preferences.
