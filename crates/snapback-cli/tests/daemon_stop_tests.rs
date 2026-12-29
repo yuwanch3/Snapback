@@ -11,15 +11,18 @@ fn snapback_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_snapback"))
 }
 
+/// Short unique name so the Unix socket path stays under the ~108 byte
+/// `sun_path` limit (`<temp>/<name>/data/run/<name>.sock`).
 fn unique_name(prefix: &str) -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system clock after epoch")
         .as_nanos();
     format!(
-        "{prefix}-{}-{}-{nanos}",
+        "{prefix}-{:x}-{:x}{:x}",
         std::process::id(),
-        COUNTER.fetch_add(1, Ordering::SeqCst)
+        COUNTER.fetch_add(1, Ordering::SeqCst),
+        nanos & 0xffff_ffff
     )
 }
 
@@ -38,13 +41,13 @@ impl Drop for TestEnv {
 
 impl TestEnv {
     fn new() -> Self {
-        let base = std::env::temp_dir().join(unique_name("snapback-cli-stop-test"));
+        let base = std::env::temp_dir().join(unique_name("sbc"));
         let data_dir = base.join("data");
         Self {
-            missing_daemon_bin: base.join("must-not-be-spawned"),
+            missing_daemon_bin: base.join("missing"),
             base,
             data_dir,
-            ipc_name: unique_name("snapback-cli-stop-ipc"),
+            ipc_name: unique_name("sbci"),
         }
     }
 

@@ -6,12 +6,14 @@ use snapback_protocol::{DaemonRequest, DaemonResponse};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Short unique name so the Unix socket path stays under the ~108 byte
+/// `sun_path` limit (`<temp>/<name>/data/run/<name>.sock`).
 fn unique_name(prefix: &str) -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system clock after epoch")
         .as_nanos();
-    format!("{prefix}-{}-{nanos}", std::process::id())
+    format!("{prefix}-{:x}-{:x}", std::process::id(), nanos & 0xffff_ffff)
 }
 
 struct ChildGuard(Child);
@@ -27,10 +29,10 @@ impl Drop for ChildGuard {
 
 #[test]
 fn daemon_stops_after_shutdown_request() {
-    let base = std::env::temp_dir().join(unique_name("snapback-shutdown-test"));
+    let base = std::env::temp_dir().join(unique_name("sbd"));
     let data_dir = base.join("data");
     std::fs::create_dir_all(&data_dir).expect("create test data dir");
-    let ipc_name = unique_name("snapback-shutdown-ipc");
+    let ipc_name = unique_name("sbdi");
 
     // Only this test runs inside this integration-test process, so mutating
     // the process environment for the client helper cannot race another test.
