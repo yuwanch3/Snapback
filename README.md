@@ -362,7 +362,7 @@ Hasil verifikasi terakhir di mesin pengembangan (Windows, target `x86_64-pc-wind
 | `npm run build` di `apps/desktop` | lulus (`tsc --noEmit` bersih + `vite build`, v0.6.1) |
 | `cargo check` shell Tauri (`apps/desktop/src-tauri`, toolchain GNU) | lulus (v0.6.1, `Cargo.lock` ikut diperbarui) |
 | Uji lokal kemasan npm (`npm/build.mjs` dengan aset tiruan `linux-x64`, `snapback.js`, `node --check`) | lulus: paket utama 0.6.1 + `optionalDependencies`, ekstrak `tar.gz` + `chmod`, wrapper meneruskan argumen/exit code dan menampilkan pesan saat paket platform hilang; publikasi npm belum dijalankan (menunggu langkah pemilik akun) |
-| Uji PTY menu CLI (ID/EN, 100x34 dan 60x20) | lulus pada v0.6.0: baris **Dukung developer** / **Support the developer** tampil redup di atas **Keluar/Quit**,
+| Uji PTY menu CLI (ID/EN, 100x34 dan 60x20) | lulus pada v0.6.0: baris **Dukung developer** / **Support the developer** tampil redup di atas **Keluar/Quit**, |
 | YAML workflow rilis | valid (job `build` + `release`); `.github/workflows/npm.yml` valid (input `tag`, `id-token: write`, 5 langkah) |
 | Harness uji UI desktop (mock Tauri + Chrome CDP) | 463 check lulus, 0 gagal untuk v0.5.0 (dialog Branch & Hapus proyek; EN/ID, terang/gelap); tidak dijalankan ulang untuk v0.6.1 |
 | Pemeriksaan visual screenshot | 24 screenshot v0.5.0 ditinjau (tab Daftar, Aktivitas, konfirmasi hapus, form branch baru, keadaan non-repo/subfolder/kosong/HEAD terlepas, dialog Hapus proyek) |
