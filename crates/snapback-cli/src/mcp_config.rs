@@ -602,14 +602,14 @@ fn merge_yaml_mapping(current: &str, full_block: &str, top_key: &str, item: &str
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Status {
+pub(crate) enum Status {
     Add,
     Update,
     AlreadyConfigured,
 }
 
 impl Status {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Status::Add => "akan_ditambahkan",
             Status::Update => "akan_diperbarui",
@@ -628,20 +628,189 @@ impl Status {
     }
 }
 
-struct PlanEntry {
-    client: Client,
-    path: PathBuf,
-    exists: bool,
-    status: Status,
-    snippet: Value,
+#[derive(Clone)]
+pub(crate) struct PlanEntry {
+    pub client: Client,
+    pub path: PathBuf,
+    pub exists: bool,
+    /// `None` when planning failed; see `error`.
+    pub status: Option<Status>,
+    pub snippet: Value,
     /// Merged file contents to write when installing.
-    payload: Option<String>,
-    backup_path: Option<PathBuf>,
+    pub payload: Option<String>,
+    pub backup_path: Option<PathBuf>,
+    /// Why planning this config failed (file left untouched).
+    pub error: Option<String>,
+}
+
+/// Resolved environment needed to plan and install MCP configs.
+#[derive(Clone)]
+pub(crate) struct McpEnv {
+    pub home: PathBuf,
+    pub config_dir: PathBuf,
+    pub command: String,
+}
+
+impl McpEnv {
+    pub(crate) fn resolve() -> Result<Self> {
+        let locations = Locations::resolve()?;
+        Ok(Self {
+            home: locations.home,
+            config_dir: locations.config_dir,
+            command: snapback_command(),
+        })
+    }
+
+    pub(crate) fn config_path(&self, client: Client) -> PathBuf {
+        client.config_path(&self.home, &self.config_dir)
+    }
+
+    pub(crate) fn is_detected(&self, client: Client) -> bool {
+        self.config_path(client).is_file()
+    }
+}
+
+/// All clients whose config file exists right now.
+pub(crate) fn detected_clients(env: &McpEnv) -> Vec<Client> {
+    Client::ALL
+        .iter()
+        .copied()
+        .filter(|client| env.is_detected(*client))
+        .collect()
+}
+
+fn compute_plan(
+    client: Client,
+    path: &Path,
+    exists: bool,
+    command: &str,
+) -> Result<(Status, Option<String>)> {
+    let existing = if exists {
+        Some(
+            fs::read_to_string(path)
+                .with_context(|| format!("gagal membaca {}", path.display()))?,
+        )
+    } else {
+        None
+    };
+    let current = existing.as_deref().unwrap_or("");
+
+    match client.format() {
+        ConfigFormat::Toml => {
+            if codex_has_snapback(current) {
+                Ok((Status::AlreadyConfigured, None))
+            } else {
+                let mut merged = current.to_string();
+                if !merged.is_empty() {
+                    if !merged.ends_with('\n') {
+                        merged.push('\n');
+                    }
+                    merged.push('\n');
+                }
+                merged.push_str(&toml_block(command));
+                Ok((Status::Add, Some(merged)))
+            }
+        }
+        ConfigFormat::Yaml => {
+            let block = yaml_block(client, command);
+            match merge_yaml_mapping(current, &block, yaml_top_key(client), "snapback") {
+                Some(payload) => Ok((Status::Add, Some(payload))),
+                None => Ok((Status::AlreadyConfigured, None)),
+            }
+        }
+        ConfigFormat::Json | ConfigFormat::Json5 => {
+            let existing_value = if current.trim().is_empty() {
+                None
+            } else {
+                let parsed = if client.format() == ConfigFormat::Json5 {
+                    parse_json5ish(current)
+                } else {
+                    serde_json::from_str::<Value>(current)
+                };
+                let value = parsed.with_context(|| {
+                    format!(
+                        "config {} bukan JSON/JSON5 yang valid; file tidak diubah",
+                        path.display()
+                    )
+                })?;
+                Some(value)
+            };
+            let merged = merge_json_config(client, existing_value.as_ref(), command)
+                .with_context(|| format!("gagal menyiapkan config {}", path.display()))?;
+            let status = if !merged.changed {
+                Status::AlreadyConfigured
+            } else if merged.had_entry {
+                Status::Update
+            } else {
+                Status::Add
+            };
+            let payload = if merged.changed {
+                let mut text = serde_json::to_string_pretty(&merged.config)?;
+                text.push('\n');
+                Some(text)
+            } else {
+                None
+            };
+            Ok((status, payload))
+        }
+    }
+}
+
+/// Build the plan for one client. Invalid configs become `error` entries so
+/// callers can show the problem without touching the file.
+pub(crate) fn plan_client(env: &McpEnv, client: Client) -> PlanEntry {
+    let path = env.config_path(client);
+    let exists = path.is_file();
+    let snippet = snippet_value(client, &env.command);
+    match compute_plan(client, &path, exists, &env.command) {
+        Ok((status, payload)) => PlanEntry {
+            client,
+            path,
+            exists,
+            status: Some(status),
+            snippet,
+            payload,
+            backup_path: None,
+            error: None,
+        },
+        Err(err) => PlanEntry {
+            client,
+            path,
+            exists,
+            status: None,
+            snippet,
+            payload: None,
+            backup_path: None,
+            error: Some(format!("{err:#}")),
+        },
+    }
+}
+
+pub(crate) fn plan_clients(env: &McpEnv, clients: &[Client]) -> Vec<PlanEntry> {
+    clients
+        .iter()
+        .map(|client| plan_client(env, *client))
+        .collect()
+}
+
+/// Write the planned payload (with backup when the file exists).
+pub(crate) fn install_entry(entry: &mut PlanEntry) -> Result<()> {
+    let Some(payload) = entry.payload.clone() else {
+        return Ok(());
+    };
+    write_with_backup(entry, &payload)
+}
+
+/// Plain-text rendering of a config snippet for previews.
+pub(crate) fn snippet_text(snippet: &Value) -> String {
+    match snippet {
+        Value::String(text) => text.trim_end().to_string(),
+        other => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
+    }
 }
 
 pub fn run(client: Option<String>, install: bool, json: bool) -> Result<i32> {
-    let locations = Locations::resolve()?;
-    let command = snapback_command();
+    let env = McpEnv::resolve()?;
 
     let selected: Vec<Client> = match client {
         Some(raw) => {
@@ -653,11 +822,7 @@ pub fn run(client: Option<String>, install: bool, json: bool) -> Result<i32> {
             })?;
             vec![client]
         }
-        None => Client::ALL
-            .iter()
-            .copied()
-            .filter(|c| c.config_path(&locations.home, &locations.config_dir).exists())
-            .collect(),
+        None => detected_clients(&env),
     };
 
     if selected.is_empty() {
@@ -667,13 +832,13 @@ pub fn run(client: Option<String>, install: bool, json: bool) -> Result<i32> {
                 serde_json::to_string_pretty(&json!({
                     "detected": [],
                     "available": Client::ALL.iter().map(|c| {
-                        let path = c.config_path(&locations.home, &locations.config_dir);
+                        let path = env.config_path(*c);
                         json!({
                             "client": c.id(),
                             "label": c.label(),
                             "config_path": path.to_string_lossy(),
                             "file_exists": path.exists(),
-                            "snippet": snippet_value(*c, &command),
+                            "snippet": snippet_value(*c, &env.command),
                         })
                     }).collect::<Vec<_>>(),
                 }))?
@@ -682,108 +847,20 @@ pub fn run(client: Option<String>, install: bool, json: bool) -> Result<i32> {
         }
         println!("Tidak ada file konfigurasi MCP yang terdeteksi otomatis.");
         println!("Pilih client secara eksplisit dengan --client <id>, mis.: snapback mcp-config --client claude-desktop --install\n");
-        print_client_table(&locations, &command, &selected);
+        print_client_table(&env, &selected);
         return Ok(0);
     }
 
-    let mut plans: Vec<PlanEntry> = Vec::new();
-    for client in &selected {
-        let path = client.config_path(&locations.home, &locations.config_dir);
-        let exists = path.is_file();
-        let snippet = snippet_value(*client, &command);
-        let existing = if exists {
-            Some(
-                fs::read_to_string(&path)
-                    .with_context(|| format!("gagal membaca {}", path.display()))?,
-            )
-        } else {
-            None
-        };
-        let current = existing.as_deref().unwrap_or("");
-
-        let outcome: Result<(Status, Option<String>)> = match client.format() {
-            ConfigFormat::Toml => {
-                if codex_has_snapback(current) {
-                    Ok((Status::AlreadyConfigured, None))
-                } else {
-                    let mut merged = current.to_string();
-                    if !merged.is_empty() {
-                        if !merged.ends_with('\n') {
-                            merged.push('\n');
-                        }
-                        merged.push('\n');
-                    }
-                    merged.push_str(&toml_block(&command));
-                    Ok((Status::Add, Some(merged)))
-                }
-            }
-            ConfigFormat::Yaml => {
-                let block = yaml_block(*client, &command);
-                match merge_yaml_mapping(
-                    current,
-                    &block,
-                    yaml_top_key(*client),
-                    "snapback",
-                ) {
-                    Some(payload) => Ok((Status::Add, Some(payload))),
-                    None => Ok((Status::AlreadyConfigured, None)),
-                }
-            }
-            ConfigFormat::Json | ConfigFormat::Json5 => {
-                let existing_value = if current.trim().is_empty() {
-                    None
-                } else {
-                    let parsed = if client.format() == ConfigFormat::Json5 {
-                        parse_json5ish(current)
-                    } else {
-                        serde_json::from_str::<Value>(current)
-                    };
-                    let value = parsed.with_context(|| {
-                        format!(
-                            "config {} bukan JSON/JSON5 yang valid; file tidak diubah",
-                            path.display()
-                        )
-                    })?;
-                    Some(value)
-                };
-                let merged = merge_json_config(*client, existing_value.as_ref(), &command)
-                    .with_context(|| format!("gagal menyiapkan config {}", path.display()))?;
-                let status = if !merged.changed {
-                    Status::AlreadyConfigured
-                } else if merged.had_entry {
-                    Status::Update
-                } else {
-                    Status::Add
-                };
-                let payload = if merged.changed {
-                    let mut text = serde_json::to_string_pretty(&merged.config)?;
-                    text.push('\n');
-                    Some(text)
-                } else {
-                    None
-                };
-                Ok((status, payload))
-            }
-        };
-
-        let (status, payload) = outcome?;
-        plans.push(PlanEntry {
-            client: *client,
-            path,
-            exists,
-            status,
-            snippet,
-            payload,
-            backup_path: None,
-        });
+    let mut plans = plan_clients(&env, &selected);
+    for entry in &plans {
+        if let Some(err) = &entry.error {
+            bail!("{err}");
+        }
     }
 
     if install {
         for entry in plans.iter_mut() {
-            let Some(payload) = entry.payload.clone() else {
-                continue;
-            };
-            write_with_backup(entry, &payload)?;
+            install_entry(entry)?;
         }
     }
 
@@ -796,7 +873,7 @@ pub fn run(client: Option<String>, install: bool, json: bool) -> Result<i32> {
                     "label": entry.client.label(),
                     "config_path": entry.path.to_string_lossy(),
                     "file_exists": entry.exists,
-                    "status": entry.status.as_str(),
+                    "status": entry.status.map(Status::as_str).unwrap_or("error"),
                     "installed": install && entry.payload.is_some(),
                     "changed": entry.payload.is_some(),
                     "snippet": entry.snippet,
@@ -810,17 +887,18 @@ pub fn run(client: Option<String>, install: bool, json: bool) -> Result<i32> {
 
     let mut changed_count = 0usize;
     for entry in &plans {
+        let status = entry.status.unwrap_or(Status::Add);
         println!(
             "{} ({})",
             entry.client.label(),
             entry.client.id()
         );
         println!("  Config : {}", entry.path.display());
-        println!("  Status : {}", entry.status.label(install));
+        println!("  Status : {}", status.label(install));
         if let Some(backup) = &entry.backup_path {
             println!("  Backup : {}", backup.display());
         }
-        if entry.payload.is_some() || entry.status != Status::AlreadyConfigured {
+        if entry.payload.is_some() || status != Status::AlreadyConfigured {
             println!("  Entri  :");
             print_snippet(&entry.snippet, "    ");
         }
@@ -924,7 +1002,7 @@ fn print_snippet(snippet: &Value, indent: &str) {
     }
 }
 
-fn print_client_table(locations: &Locations, command: &str, selected: &[Client]) {
+fn print_client_table(env: &McpEnv, selected: &[Client]) {
     let clients: Vec<Client> = if selected.is_empty() {
         Client::ALL.to_vec()
     } else {
@@ -932,7 +1010,7 @@ fn print_client_table(locations: &Locations, command: &str, selected: &[Client])
     };
     println!("Client yang didukung:");
     for client in clients {
-        let path = client.config_path(&locations.home, &locations.config_dir);
+        let path = env.config_path(client);
         println!(
             "  - {:<15} {}  ({}{})",
             client.id(),
@@ -940,7 +1018,7 @@ fn print_client_table(locations: &Locations, command: &str, selected: &[Client])
             path.display(),
             if path.exists() { ", terdeteksi" } else { ", belum ada" }
         );
-        print_snippet(&snippet_value(client, command), "      ");
+        print_snippet(&snippet_value(client, &env.command), "      ");
     }
 }
 

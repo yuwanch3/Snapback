@@ -85,6 +85,16 @@ cargo build --workspace --release    # release: target/release/...
 
 `snapback` can work on its own: if `snapbackd` is not running, the CLI/daemon client starts it automatically in the background (looking for `snapbackd` next to the `snapback` binary, then the single-binary mode `snapback daemon`). A separate `snapbackd` binary is also available.
 
+## Interactive menu
+
+Run `snapback` without a subcommand in a terminal to open the menu. From there, you can choose a folder, start watching it, create and restore checkpoints, manage projects, or install MCP configuration for AI apps.
+
+- **Navigation:** Use `↑`/`↓` or `k`/`j` to select, `Enter` to open, `Esc` to go back, and `q` to quit when not typing. Use `/` to search in lists that support it.
+- **New folders:** Opening the menu does not register a folder. Choose **Watch this folder** to start watching. If there are no snapshots yet, Snapback creates a checkpoint named **Titik awal**. Watching continues after the menu closes.
+- **CLI commands:** The **Command list** copies your selection into the **Run command** prompt so you can review it before running it. **Settings** saves your language and theme preferences.
+
+Scripts can still call subcommands directly. Without a subcommand, Snapback prints help and exits with code `2` if either stdin or stdout is not a terminal, or if `--json` is set.
+
 ## Quick start (CLI)
 
 ```bash
@@ -313,7 +323,7 @@ Tauri commands used by the frontend (`apps/desktop/src/api.ts` → `src-tauri/sr
 ## Testing
 
 ```bash
-cargo test --workspace       # 56 tests (12 CLI unit + 5 MCP integration + 3 protocol unit + 12 core unit + 24 core integration)
+cargo test --workspace       # 80 tests (36 CLI unit + 5 MCP integration + 3 protocol unit + 12 core unit + 24 core integration)
 cd apps/desktop && npm run build
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e-cli.ps1   # CLI + daemon E2E (Windows)
 ```
@@ -324,7 +334,7 @@ Latest verification results on the development machine (Windows, target `x86_64-
 
 | Check | Result |
 |---|---|
-| `cargo test --workspace` | 56 passed, 0 failed (v0.5.0) |
+| `cargo test --workspace` | 80 passed, 0 failed (v0.5.0) |
 | `scripts\e2e-cli.ps1` | 230/230 passed (Git branches, trash/purge, project removal, 19 MCP clients, hidden folders + watcher refresh) |
 | `npm run build` in `apps/desktop` | passed (`tsc --noEmit` clean + `vite build`, v0.5.0) |
 | `cargo check` Tauri shell (`apps/desktop/src-tauri`, GNU toolchain) | passed (v0.5.0, `Cargo.lock` updated as well) |
@@ -339,7 +349,7 @@ Latest verification results on the development machine (Windows, target `x86_64-
 - Plain-language summaries are deterministic path-pattern heuristics — not semantic code understanding.
 - `UndoRun` relies on the `snap_before`/`snap_after` recorded by Snapback; changes made outside the run window cannot be attributed to a subagent.
 - The `mcp-config` helper writes to each client's standard config location; for clients outside the list, copy the examples in `docs/mcp-configs.en.md`.
-- The Tauri desktop app requires WebView2 (Windows) / WebKitGTK (Linux) tooling to build; see *Desktop app*. Verified on this machine for v0.5.0: `cargo test --workspace` 56/56 passed, `scripts\e2e-cli.ps1` 230/230 passed, `npm run build` passed, and `cargo check` for the Tauri shell (`apps/desktop/src-tauri`) passed. The dialog-specific v0.5.0 UI harness (Tauri mock + Chrome CDP) passed 463 checks with 24 screenshots reviewed. The local NSIS installer bundle (`Snapback_0.3.0_x64-setup.exe`) has not been rebuilt for v0.5.0; the release installer is built by the release workflow. Release installers are signed only when signing secrets are configured; without them, Windows SmartScreen may show an *Unknown publisher* warning (installer status `NotSigned`), macOS Gatekeeper may block the app, while Linux needs no OS signing (see [`docs/release-signing.en.md`](docs/release-signing.en.md)). The Tauri library uses `crate-type = ["staticlib", "rlib"]` (no `cdylib`) so it can link with GNU ld on Windows.
+- The Tauri desktop app requires WebView2 (Windows) / WebKitGTK (Linux) tooling to build; see *Desktop app*. Verified on this machine for v0.5.0: `cargo test --workspace` 80/80 passed, `scripts\e2e-cli.ps1` 230/230 passed, `npm run build` passed, and `cargo check` for the Tauri shell (`apps/desktop/src-tauri`) passed. The dialog-specific v0.5.0 UI harness (Tauri mock + Chrome CDP) passed 463 checks with 24 screenshots reviewed. The local NSIS installer bundle (`Snapback_0.3.0_x64-setup.exe`) has not been rebuilt for v0.5.0; the release installer is built by the release workflow. Release installers are signed only when signing secrets are configured; without them, Windows SmartScreen may show an *Unknown publisher* warning (installer status `NotSigned`), macOS Gatekeeper may block the app, while Linux needs no OS signing (see [`docs/release-signing.en.md`](docs/release-signing.en.md)). The Tauri library uses `crate-type = ["staticlib", "rlib"]` (no `cdylib`) so it can link with GNU ld on Windows.
 - `session-snapback.json` at the root is only an OpenCode session export archive and is not read by Snapback.
 
 ## License

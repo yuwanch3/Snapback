@@ -639,7 +639,7 @@ fn same_or_under(path: &Path, base: &Path) -> bool {
 
 /// Avoid auto-registering a drive root, the user's home/Users folder, or
 /// operating-system directories when the MCP client starts in a broad cwd.
-fn is_risky_project_root(path: &Path) -> bool {
+pub(crate) fn is_risky_project_root(path: &Path) -> bool {
     if path.parent().is_none() {
         return true;
     }

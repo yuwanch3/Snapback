@@ -1,0 +1,32 @@
+//! One module per screen plus shared helpers.
+
+pub mod active_edit;
+pub mod branch;
+pub mod branch_events;
+pub mod branch_list;
+pub mod branch_mismatch;
+pub mod command_list;
+pub mod common;
+pub mod conflict;
+pub mod confirm;
+pub mod detail;
+pub mod diff;
+pub mod file_select;
+pub mod folder_pick;
+pub mod home;
+pub mod mcp;
+pub mod mcp_detail;
+pub mod notice;
+pub mod project_actions;
+pub mod projects;
+pub mod remove_project;
+pub mod result;
+pub mod restore_flow;
+pub mod run_detail;
+pub mod run_prompt;
+pub mod runs;
+pub mod settings;
+pub mod snapshots;
+pub mod text_input;
+pub mod trash;
+pub mod trash_actions;

@@ -1,14 +1,16 @@
 mod mcp;
 mod mcp_config;
+mod tui;
 
 use anyhow::{anyhow, bail, Context, Result};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use serde::de::DeserializeOwned;
 use snapback_daemon::{request_auto, run_daemon};
 use snapback_protocol::{
     BranchEvent, ConflictFile, DaemonRequest, DaemonResponse, FileChangeKind, GcStats, GitStatus,
     ProjectInfo, RestoreResult, RestoreScope, RunInfo, Snapshot, SnapshotDiff,
 };
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -19,17 +21,17 @@ use std::process::{Command, Stdio};
     about = "Snapback — mesin waktu lokal untuk vibe coding & multi-agent AI",
     long_about = "Snapback mengamati perubahan file proyek dan menyimpan snapshot lokal di luar folder proyek.\nSemua perintah otomatis menyalakan daemon snapbackd di background bila belum berjalan."
 )]
-struct Cli {
+pub(crate) struct Cli {
     /// Cetak output mentah dalam format JSON
     #[arg(long, global = true)]
-    json: bool,
+    pub(crate) json: bool,
 
     #[command(subcommand)]
-    command: Commands,
+    pub(crate) command: Option<Commands>,
 }
 
 #[derive(Subcommand, Debug)]
-enum Commands {
+pub(crate) enum Commands {
     /// Jalankan daemon Snapback (foreground)
     Daemon {
         #[arg(long)]
@@ -215,13 +217,13 @@ enum Commands {
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
-enum HookEvent {
+pub(crate) enum HookEvent {
     SubagentStart,
     SubagentEnd,
 }
 
 #[derive(Subcommand, Debug)]
-enum TrashCommands {
+pub(crate) enum TrashCommands {
     /// Tampilkan checkpoint yang ada di sampah
     List {
         #[arg(long, default_value_t = 50)]
@@ -239,7 +241,7 @@ enum TrashCommands {
 }
 
 #[derive(Subcommand, Debug)]
-enum BranchCommands {
+pub(crate) enum BranchCommands {
     /// Tampilkan branch Git dan branch aktif
     List,
     /// Buat branch baru (opsional langsung pindah dengan --switch)
@@ -260,7 +262,7 @@ enum BranchCommands {
 }
 
 #[derive(Subcommand, Debug)]
-enum ProjectCommands {
+pub(crate) enum ProjectCommands {
     /// Daftar proyek aktif dan yang ada di sampah
     List {
         #[arg(long)]
@@ -287,6 +289,21 @@ enum ProjectCommands {
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
+    if cli.command.is_none() {
+        if cli.json || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+            let mut command = Cli::command();
+            let _ = command.print_help();
+            println!();
+            std::process::exit(2);
+        }
+        match tui::run() {
+            Ok(code) => std::process::exit(code),
+            Err(err) => {
+                eprintln!("Error: {err:#}");
+                std::process::exit(1);
+            }
+        }
+    }
     match run(cli).await {
         Ok(code) => std::process::exit(code),
         Err(err) => {
@@ -297,7 +314,10 @@ async fn main() {
 }
 
 async fn run(cli: Cli) -> Result<i32> {
-    match cli.command {
+    let Some(cli_command) = cli.command else {
+        bail!("subcommand tidak diberikan");
+    };
+    match cli_command {
         Commands::Daemon { data_dir, status } => {
             if status {
                 let resp = request_auto(&DaemonRequest::DaemonStatus)
@@ -424,13 +444,13 @@ fn expect_ok<T: DeserializeOwned>(request: DaemonRequest) -> Result<T> {
     serde_json::from_value(data).context("gagal membaca respons daemon")
 }
 
-fn format_datetime(ts_ms: i64) -> String {
+pub(crate) fn format_datetime(ts_ms: i64) -> String {
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ts_ms)
         .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
         .unwrap_or_else(|| format!("ts={ts_ms}"))
 }
 
-fn short_hash(hash: &Option<String>) -> String {
+pub(crate) fn short_hash(hash: &Option<String>) -> String {
     match hash {
         Some(value) if value.len() > 12 => format!("{}…", &value[..12]),
         Some(value) => value.clone(),
@@ -438,7 +458,7 @@ fn short_hash(hash: &Option<String>) -> String {
     }
 }
 
-fn change_marker(kind: FileChangeKind) -> &'static str {
+pub(crate) fn change_marker(kind: FileChangeKind) -> &'static str {
     match kind {
         FileChangeKind::Added => "+",
         FileChangeKind::Modified => "~",
@@ -446,7 +466,7 @@ fn change_marker(kind: FileChangeKind) -> &'static str {
     }
 }
 
-fn change_label(kind: FileChangeKind) -> &'static str {
+pub(crate) fn change_label(kind: FileChangeKind) -> &'static str {
     match kind {
         FileChangeKind::Added => "Baru",
         FileChangeKind::Modified => "Diubah",
@@ -454,7 +474,7 @@ fn change_label(kind: FileChangeKind) -> &'static str {
     }
 }
 
-fn kind_counts(snapshot: &Snapshot) -> (usize, usize, usize) {
+pub(crate) fn kind_counts(snapshot: &Snapshot) -> (usize, usize, usize) {
     let mut added = 0;
     let mut modified = 0;
     let mut deleted = 0;
@@ -468,7 +488,7 @@ fn kind_counts(snapshot: &Snapshot) -> (usize, usize, usize) {
     (added, modified, deleted)
 }
 
-fn resolve_root(path: &std::path::Path) -> Result<PathBuf> {
+pub(crate) fn resolve_root(path: &std::path::Path) -> Result<PathBuf> {
     std::fs::canonicalize(path)
         .with_context(|| format!("folder project tidak ditemukan: {}", path.display()))
 }
@@ -1494,4 +1514,43 @@ fn cmd_gc(json: bool) -> Result<i32> {
 
 fn cmd_mcp_config(client: Option<String>, install: bool, json: bool) -> Result<i32> {
     mcp_config::run(client, install, json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn parses_without_subcommand_as_menu_request() {
+        let cli = Cli::try_parse_from(["snapback"]).expect("snapback alone must parse");
+        assert!(cli.command.is_none());
+        assert!(!cli.json);
+    }
+
+    #[test]
+    fn parses_json_flag_without_subcommand() {
+        let cli = Cli::try_parse_from(["snapback", "--json"]).expect("--json alone must parse");
+        assert!(cli.command.is_none());
+        assert!(cli.json);
+    }
+
+    #[test]
+    fn parses_subcommand_as_before() {
+        let cli = Cli::try_parse_from(["snapback", "version"]).expect("version must parse");
+        assert!(matches!(cli.command, Some(Commands::Version)));
+    }
+
+    #[test]
+    fn parses_run_with_separator() {
+        let cli = Cli::try_parse_from(["snapback", "run", "--", "agent", "--flag", "x"])
+            .expect("run with -- must parse");
+        match cli.command {
+            Some(Commands::Run { root, command }) => {
+                assert_eq!(root, std::path::PathBuf::from("."));
+                assert_eq!(command, vec!["agent".to_string(), "--flag".to_string(), "x".to_string()]);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
 }
