@@ -1,0 +1,10 @@
+{
+  "name": "@yuwanch3/snapback",
+  "version": "0.0.0",
+  "description": "Local time machine for AI-assisted coding",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/yuwanch3/Snapback.git" },
+  "bin": { "snapback": "bin/snapback.js" },
+  "files": ["bin"],
+  "engines": { "node": ">=18" }
+}

@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, Notify};
 
 /// Maximum number of events buffered per subscriber before it is marked lagged.
 const EVENT_CHANNEL_CAPACITY: usize = 512;
@@ -423,6 +423,11 @@ impl Daemon {
                 "pong": true,
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
+                "pid": std::process::id(),
+            }))),
+
+            DaemonRequest::Shutdown => Ok(DaemonResponse::ok(serde_json::json!({
+                "shutting_down": true,
                 "pid": std::process::id(),
             }))),
 
@@ -1204,7 +1209,11 @@ impl Daemon {
 }
 
 /// Handle one IPC connection: read NDJSON requests, write NDJSON responses.
-async fn handle_connection(conn: IpcStream, daemon: Arc<Daemon>) -> std::io::Result<()> {
+async fn handle_connection(
+    conn: IpcStream,
+    daemon: Arc<Daemon>,
+    shutdown: Arc<Notify>,
+) -> std::io::Result<()> {
     let (read_half, mut writer) = tokio::io::split(conn);
     let mut reader = BufReader::new(read_half);
 
@@ -1256,6 +1265,12 @@ async fn handle_connection(conn: IpcStream, daemon: Arc<Daemon>) -> std::io::Res
                         Err(broadcast::error::RecvError::Closed) => break,
                     }
                 }
+                break;
+            }
+            DaemonRequest::Shutdown => {
+                let response = daemon.handle_request(DaemonRequest::Shutdown).await;
+                let _ = write_json_line(&mut writer, &response).await;
+                shutdown.notify_one();
                 break;
             }
             other => {
@@ -1378,6 +1393,7 @@ pub async fn run_daemon(
 
     let name = socket_name()?;
     let listener = ListenerOptions::new().name(name).create_tokio()?;
+    let shutdown = Arc::new(Notify::new());
     tracing::info!(
         endpoint = %crate::paths::ipc_endpoint(),
         data_dir = %data_dir.display(),
@@ -1390,12 +1406,17 @@ pub async fn run_daemon(
                 tracing::info!("snapbackd berhenti");
                 break;
             }
+            _ = shutdown.notified() => {
+                tracing::info!("snapbackd berhenti lewat IPC");
+                break;
+            }
             accepted = listener.accept() => {
                 match accepted {
                     Ok(conn) => {
                         let daemon = Arc::clone(&daemon);
+                        let shutdown = Arc::clone(&shutdown);
                         tokio::spawn(async move {
-                            if let Err(err) = handle_connection(conn, daemon).await {
+                            if let Err(err) = handle_connection(conn, daemon, shutdown).await {
                                 tracing::debug!(%err, "koneksi IPC berakhir");
                             }
                         });

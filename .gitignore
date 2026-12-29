@@ -11,5 +11,9 @@
 # Local archives
 session-snapback.json
 
+# npm package build output and downloaded release assets
+/npm/dist/
+/assets/
+
 # Landing page (hosted separately; kept local only)
 /landing-page-snapback/

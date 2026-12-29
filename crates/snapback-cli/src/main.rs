@@ -5,7 +5,7 @@ mod tui;
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use serde::de::DeserializeOwned;
-use snapback_daemon::{request_auto, run_daemon};
+use snapback_daemon::{request_auto, request_once, run_daemon, IpcError};
 use snapback_protocol::{
     BranchEvent, ConflictFile, DaemonRequest, DaemonResponse, FileChangeKind, GcStats, GitStatus,
     ProjectInfo, RestoreResult, RestoreScope, RunInfo, Snapshot, SnapshotDiff,
@@ -13,6 +13,7 @@ use snapback_protocol::{
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -39,6 +40,9 @@ pub(crate) enum Commands {
         /// Hanya periksa apakah daemon sudah berjalan
         #[arg(long)]
         status: bool,
+        /// Hentikan daemon Snapback yang sedang berjalan
+        #[arg(long, conflicts_with = "status")]
+        stop: bool,
     },
     /// Mulai memantau folder project (Passive Watcher)
     Watch {
@@ -318,7 +322,10 @@ async fn run(cli: Cli) -> Result<i32> {
         bail!("subcommand tidak diberikan");
     };
     match cli_command {
-        Commands::Daemon { data_dir, status } => {
+        Commands::Daemon { data_dir, status, stop } => {
+            if stop {
+                return stop_daemon(cli.json).await;
+            }
             if status {
                 let resp = request_auto(&DaemonRequest::DaemonStatus)
                     .map_err(|e| anyhow!("snapbackd tidak berjalan: {e}"))?;
@@ -347,6 +354,90 @@ async fn run(cli: Cli) -> Result<i32> {
                 .await
                 .context("tugas CLI gagal")?
         }
+    }
+}
+
+async fn stop_daemon(json: bool) -> Result<i32> {
+    // Never use request_auto here: starting a daemon just to stop it would be
+    // pointless and would leave a fresh daemon behind when none was running.
+    match request_once(&DaemonRequest::Shutdown) {
+        Ok(DaemonResponse::Ok { .. }) => {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match request_once(&DaemonRequest::Ping) {
+                    Err(IpcError::Io(_)) => {
+                        if json {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "stopped": true,
+                                }))?
+                            );
+                        } else {
+                            println!("snapbackd dihentikan.");
+                        }
+                        return Ok(0);
+                    }
+                    _ => {}
+                }
+                if Instant::now() >= deadline {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "stopped": false,
+                                "error": "snapbackd masih berjalan setelah 5 detik",
+                            }))?
+                        );
+                        return Ok(1);
+                    }
+                    bail!(
+                        "snapbackd masih berjalan setelah 5 detik; hentikan manual dengan `taskkill /IM snapbackd.exe /F` (Windows) atau `pkill snapbackd` (Linux/macOS)."
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
+        }
+        Ok(DaemonResponse::Err { message }) => {
+            // An older daemon parses requests strictly and rejects the unknown
+            // `shutdown` variant with an error response instead of closing.
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "stopped": false,
+                        "error": "daemon versi lama tidak mengenal perintah berhenti",
+                        "message": message,
+                        "manual_windows": "taskkill /IM snapbackd.exe /F",
+                        "manual_unix": "pkill snapbackd",
+                    }))?
+                );
+                return Ok(1);
+            }
+            eprintln!(
+                "snapbackd versi lama tidak mengenal perintah berhenti ({message})."
+            );
+            eprintln!("Hentikan daemon manual:");
+            eprintln!("  Windows    : taskkill /IM snapbackd.exe /F");
+            eprintln!("  Linux/macOS: pkill snapbackd");
+            Ok(1)
+        }
+        Err(IpcError::Io(_)) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "stopped": false,
+                        "running": false,
+                    }))?
+                );
+            } else {
+                println!("snapbackd tidak sedang berjalan.");
+            }
+            Ok(0)
+        }
+        Ok(other) => bail!("respons tidak terduga dari daemon: {other:?}"),
+        Err(err) => Err(anyhow!("gagal menghubungi snapbackd: {err}")),
     }
 }
 

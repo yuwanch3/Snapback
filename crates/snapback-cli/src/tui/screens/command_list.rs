@@ -89,6 +89,7 @@ pub static CATALOG: &[CatalogCategory] = &[
     cat!("Lainnya", "Other", [
         ("gc", "bersihkan riwayat lama", "clean old history"),
         ("daemon --status", "cek daemon", "check the daemon"),
+        ("daemon --stop", "hentikan daemon (terminal biasa)", "stop the daemon (normal terminal)"),
         ("daemon", "jalankan daemon (terminal biasa)", "run the daemon (normal terminal)"),
         ("version", "versi", "version"),
         ("help", "bantuan", "help"),
@@ -557,10 +558,10 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_41_entries_in_eight_categories() {
+    fn catalog_has_42_entries_in_eight_categories() {
         assert_eq!(CATALOG.len(), 8);
         let count: usize = CATALOG.iter().map(|c| c.entries.len()).sum();
-        assert_eq!(count, 41);
+        assert_eq!(count, 42);
         for category in CATALOG {
             for entry in category.entries {
                 assert!(!entry.command.is_empty());

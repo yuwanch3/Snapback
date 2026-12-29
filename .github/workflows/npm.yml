@@ -1,0 +1,41 @@
+name: npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag rilis, mis. v0.6.1"
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Unduh binary rilis
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'snapback-cli-*' --dir assets
+      - name: Susun paket
+        env:
+          TAG: ${{ inputs.tag }}
+        run: node npm/build.mjs assets "${TAG#v}"
+      - name: Terbitkan (binary dulu, paket utama terakhir)
+        run: |
+          for d in npm/dist/win32-* npm/dist/linux-* npm/dist/darwin-* npm/dist/main; do
+            spec=$(node -p "const p=require('./$d/package.json'); p.name+'@'+p.version")
+            if [ -n "$(npm view "$spec" version 2>/dev/null)" ]; then
+              echo "$spec sudah terbit, dilewati"
+            else
+              npm publish "./$d" --access public
+            fi
+          done

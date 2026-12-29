@@ -178,7 +178,7 @@ function Shell({
 
       {body}
 
-      <StatusBar version={s.boot?.version ?? "0.6.0"} onSupport={s.handleOpenSupport} />
+      <StatusBar version={s.boot?.version ?? "0.6.1"} onSupport={s.handleOpenSupport} />
 
       <ToastHost toasts={s.toasts} onDismiss={s.dismissToast} />
 

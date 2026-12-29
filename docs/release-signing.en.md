@@ -136,14 +136,14 @@ sha256sum -c SHA256SUMS.txt
 # Checksum and asset signatures (when .asc files are available)
 gpg --import SNAPBACK_GPG_PUBLIC_KEY.asc
 gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
-gpg --verify Snapback_0.6.0_x64-setup.exe.asc Snapback_0.6.0_x64-setup.exe
+gpg --verify Snapback_0.6.1_x64-setup.exe.asc Snapback_0.6.1_x64-setup.exe
 ```
 
 Windows PowerShell:
 
 ```powershell
-Get-AuthenticodeSignature .\Snapback_0.6.0_x64-setup.exe | Format-List Status, SignerCertificate, TimeStamperCertificate
-Get-FileHash .\Snapback_0.6.0_x64-setup.exe -Algorithm SHA256
+Get-AuthenticodeSignature .\Snapback_0.6.1_x64-setup.exe | Format-List Status, SignerCertificate, TimeStamperCertificate
+Get-FileHash .\Snapback_0.6.1_x64-setup.exe -Algorithm SHA256
 ```
 
 macOS:
@@ -151,7 +151,7 @@ macOS:
 ```bash
 codesign --verify --deep --strict --verbose=2 /Applications/Snapback.app
 spctl --assess --type execute --verbose=2 /Applications/Snapback.app
-xcrun stapler validate Snapback_0.6.0_aarch64.dmg
+xcrun stapler validate Snapback_0.6.1_aarch64.dmg
 ```
 
 ## Behavior when secrets are incomplete

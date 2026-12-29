@@ -232,6 +232,17 @@ impl RunPromptScreen {
                     );
                     Some(Nav::Stay)
                 }
+                Some(Commands::Daemon { stop: true, .. }) => {
+                    self.push(
+                        Kind::Note,
+                        tr(
+                            app.lang,
+                            "Menghentikan daemon harus dari terminal biasa; menu akan menyalakan daemon lagi saat menyegarkan data.",
+                            "Stopping the daemon must be done from a normal terminal; the menu would start it again while refreshing data.",
+                        ),
+                    );
+                    Some(Nav::Stay)
+                }
                 Some(Commands::Daemon { status: false, .. }) => {
                     self.push(
                         Kind::Note,

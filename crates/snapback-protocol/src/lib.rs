@@ -45,6 +45,8 @@ impl Default for RestoreScope {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DaemonRequest {
     Ping,
+    /// Ask the daemon to exit after confirming this request.
+    Shutdown,
     /// Subscribe to real-time daemon events. Optionally filtered by project.
     SubscribeEvents {
         #[serde(default)]
