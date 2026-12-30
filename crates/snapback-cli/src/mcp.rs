@@ -9,8 +9,8 @@ use anyhow::Result;
 use serde_json::{json, Map, Value};
 use snapback_daemon::{request_auto, IpcError};
 use snapback_protocol::{
-    DaemonRequest, DaemonResponse, FileChangeKind, RestoreResult, RestoreScope, RunInfo,
-    Snapshot,
+    DaemonRequest, DaemonResponse, FileChangeKind, ProjectInfo, RestoreResult, RestoreScope,
+    RunInfo, Snapshot, SnapshotDiff,
 };
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -18,6 +18,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const LATEST_PROTOCOL_VERSION: &str = "2025-06-18";
 const AUTO_ACTIVATE_ENV: &str = "SNAPBACK_MCP_AUTO_ACTIVATE";
+const AUTO_RUN_ENV: &str = "SNAPBACK_MCP_AUTO_RUN";
+const AUTO_RUN_TASK_PREFIX: &str = "Sesi MCP otomatis";
+const DEFAULT_DIFF_FILES: usize = 12;
+const DEFAULT_DIFF_LINES: usize = 80;
+const MAX_RUN_TOUCHED_FILES: usize = 30;
 
 struct RpcError {
     code: i64,
@@ -60,6 +65,7 @@ impl RpcError {
 struct McpServer {
     client_name: String,
     protocol_version: String,
+    auto_run_id: Option<String>,
 }
 
 impl McpServer {
@@ -67,15 +73,33 @@ impl McpServer {
         Self {
             client_name: String::new(),
             protocol_version: LATEST_PROTOCOL_VERSION.to_string(),
+            auto_run_id: None,
         }
     }
 
     fn source(&self) -> String {
-        let client = sanitize_actor(&self.client_name);
-        if client.is_empty() {
-            "mcp".to_string()
-        } else {
-            format!("mcp:{client}")
+        source_for_client(&self.client_name)
+    }
+
+    fn finish_auto_run(&mut self) {
+        let Some(run_id) = self.auto_run_id.take() else {
+            return;
+        };
+        match daemon_call(DaemonRequest::EndRun {
+            run_id: run_id.clone(),
+        }) {
+            Ok(DaemonResponse::Ok { .. }) => {
+                tracing::info!(%run_id, "auto-run MCP ditutup saat koneksi berakhir");
+            }
+            Ok(DaemonResponse::Err { message }) => {
+                tracing::warn!(%run_id, %message, "gagal menutup auto-run MCP");
+            }
+            Ok(_) => {
+                tracing::warn!(%run_id, "respons tidak terduga saat menutup auto-run MCP");
+            }
+            Err(err) => {
+                tracing::warn!(%run_id, message = %err.message, "gagal menutup auto-run MCP");
+            }
         }
     }
 
@@ -158,6 +182,17 @@ impl McpServer {
         };
         tracing::info!(client = %self.client_name, protocol = %self.protocol_version, "MCP initialize");
 
+        if self.auto_run_id.is_none() {
+            self.auto_run_id = start_auto_run(&self.client_name);
+        }
+        let mut instructions = String::from(
+            "Snapback adalah mesin waktu lokal untuk proyek kode. Saat MCP terhubung, Snapback otomatis menjalankan daemon di latar dan memantau proyek (kecuali dinonaktifkan lewat SNAPBACK_MCP_AUTO_ACTIVATE=0).\n\nDisiplin run (penting): panggil snapback_begin_run sebelum mulai mengubah file untuk SETIAP tugas, dan snapback_end_run segera setelah tugas itu selesai — bukan sekali per koneksi. Satu run untuk satu tugas agar undo_run tetap selektif. Simpan run_id; jika hilang setelah chat baru atau konteks penuh, panggil snapback_runs untuk menemukan sesi lewat actor, waktu, dan tugas.\n\nundo_run membatalkan SEMUA perubahan file sejak snapshot awal run sampai akhir run, termasuk editan manual user yang terjadi di rentang waktu itu — bukan hanya perubahan AI. Sebelum memanggil snapback_restore, tampilkan daftar file yang akan dipulihkan/dihapus (lihat snapback_runs atau snapback_diff) dan minta konfirmasi user. Gunakan snapback_diff untuk melihat isi perubahan sebuah snapshot, snapback_status untuk memeriksa apakah proyek terdaftar/di-watch, branch Git, dan run aktif. Tool baca (snapback_list, snapback_runs, snapback_diff, snapback_status) bersifat read-only dan tidak mendaftarkan atau memantau proyek; snapback_restore bersifat destruktif dan wajib dikonfirmasi.\n\nSaat restore berhasil, konteks file di disk berubah: hasil tool berisi daftar file yang berubah dan pesan untuk disinkronkan ke konteks AI.",
+        );
+        if let Some(run_id) = &self.auto_run_id {
+            instructions.push_str(&format!(
+                "\n\nAuto-run MCP AKTIF untuk koneksi ini (run_id={run_id}; diaktifkan lewat SNAPBACK_MCP_AUTO_RUN). Run ini sudah mencakup seluruh perubahan selama koneksi, termasuk editan manual, dan ditutup otomatis saat koneksi berakhir. Jangan memanggil snapback_begin_run/snapback_end_run untuk tugas biasa saat auto-run aktif; auto-run cocok untuk client yang membuka satu proses MCP per sesi."
+            ));
+        }
         json!({
             "protocolVersion": self.protocol_version,
             "capabilities": {
@@ -168,7 +203,7 @@ impl McpServer {
                 "title": "Snapback Time Machine",
                 "version": env!("CARGO_PKG_VERSION")
             },
-            "instructions": "Snapback adalah mesin waktu lokal untuk proyek kode. Saat MCP terhubung, Snapback otomatis berjalan di latar dan memantau proyek (kecuali dinonaktifkan lewat SNAPBACK_MCP_AUTO_ACTIVATE=0). Panggil snapback_checkpoint dengan project_path dan reason (alasan dari prompt user) untuk menyimpan titik aman, gunakan snapback_begin_run / snapback_end_run untuk membungkus sesi atau subagent (run_id dipakai untuk undo selektif), snapback_list untuk melihat riwayat, dan snapback_restore untuk mengembalikan file. Saat restore berhasil, konteks file di disk berubah: hasil tool berisi daftar file yang berubah dan pesan untuk disinkronkan ke konteks AI."
+            "instructions": instructions
         })
     }
 
@@ -191,6 +226,9 @@ impl McpServer {
             "snapback_begin_run" => self.tool_begin_run(&args),
             "snapback_end_run" => self.tool_end_run(&args),
             "snapback_list" => self.tool_list(&args),
+            "snapback_runs" => self.tool_runs(&args),
+            "snapback_diff" => self.tool_diff(&args),
+            "snapback_status" => self.tool_status(&args),
             "snapback_restore" => self.tool_restore(&args),
             other => Err(RpcError::invalid_params(format!("tool tidak dikenal: {other}"))),
         }
@@ -280,7 +318,6 @@ impl McpServer {
 
     fn tool_list(&self, args: &Map<String, Value>) -> Result<Value, RpcError> {
         let project = required_project_path(args, "project_path")?;
-        ensure_watched(&project);
         let limit = optional_u64(args, "limit")?.unwrap_or(20).clamp(1, 200);
         let snapshots: Vec<Snapshot> = expect_ok(daemon_call(DaemonRequest::ListSnapshots {
             root_path: project,
@@ -315,6 +352,334 @@ impl McpServer {
             lines.join("\n")
         };
         Ok(tool_result(text, Some(json!({ "snapshots": snapshots })), false))
+    }
+
+    fn tool_runs(&self, args: &Map<String, Value>) -> Result<Value, RpcError> {
+        let project = required_project_path(args, "project_path")?;
+        let limit = optional_u64(args, "limit")?.unwrap_or(20).clamp(1, 100) as usize;
+        let runs: Vec<RunInfo> = expect_ok(daemon_call(DaemonRequest::ListRuns {
+            root_path: project,
+            limit,
+        })?)?;
+
+        let text = if runs.is_empty() {
+            "Belum ada sesi agent yang tercatat untuk proyek ini.".to_string()
+        } else {
+            let mut out = format!("Daftar {} sesi terbaru (baru dulu):", runs.len());
+            for run in &runs {
+                out.push_str(&format!(
+                    "\n\n[{}] {} | {} | run_id={}",
+                    if run.active { "AKTIF" } else { "selesai" },
+                    format_time_local(run.started_at),
+                    run.actor,
+                    run.id
+                ));
+                if let Some(task) = run
+                    .task_summary
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                {
+                    out.push_str(&format!("\n  Tugas: {task}"));
+                }
+                if let Some(parent) = run.parent_run_id.as_deref() {
+                    out.push_str(&format!("\n  Run induk: {parent}"));
+                }
+                let total = run.touched_files.len();
+                if total == 0 {
+                    out.push_str("\n  File tersentuh: belum ada");
+                } else {
+                    out.push_str(&format!("\n  File tersentuh ({total}):"));
+                    for change in run.touched_files.iter().take(MAX_RUN_TOUCHED_FILES) {
+                        out.push_str(&format!(
+                            "\n    {} {}",
+                            marker(change.kind),
+                            change.rel_path
+                        ));
+                    }
+                    if total > MAX_RUN_TOUCHED_FILES {
+                        out.push_str(&format!(
+                            "\n    … dan {} file lainnya",
+                            total - MAX_RUN_TOUCHED_FILES
+                        ));
+                    }
+                }
+                if run.active {
+                    out.push_str(
+                        "\n  Catatan: run masih aktif; undo_run mencakup perubahan hingga snapshot terakhir, termasuk editan manual.",
+                    );
+                }
+            }
+            out.push_str("\n\nSebelum snapback_restore, tampilkan daftar file yang akan dipulihkan/dihapus dan minta konfirmasi user. undo_run mencakup semua perubahan selama run, termasuk editan manual.");
+            out
+        };
+
+        let run_values: Vec<Value> = runs
+            .iter()
+            .map(|run| {
+                let total = run.touched_files.len();
+                let mut value = serde_json::to_value(run).unwrap_or_else(|_| json!({}));
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("touched_file_count".to_string(), json!(total));
+                    object.insert(
+                        "touched_files_truncated".to_string(),
+                        json!(total > MAX_RUN_TOUCHED_FILES),
+                    );
+                    let capped: Vec<_> = run
+                        .touched_files
+                        .iter()
+                        .take(MAX_RUN_TOUCHED_FILES)
+                        .cloned()
+                        .collect();
+                    object.insert(
+                        "touched_files".to_string(),
+                        serde_json::to_value(&capped).unwrap_or(Value::Null),
+                    );
+                }
+                value
+            })
+            .collect();
+        Ok(tool_result(
+            text,
+            Some(json!({
+                "runs": run_values,
+                "touched_files_limit": MAX_RUN_TOUCHED_FILES
+            })),
+            false,
+        ))
+    }
+
+    fn tool_diff(&self, args: &Map<String, Value>) -> Result<Value, RpcError> {
+        let project = required_project_path(args, "project_path")?;
+        let snapshot_id = optional_i64(args, "snapshot_id")?
+            .ok_or_else(|| RpcError::invalid_params("'snapshot_id' wajib berupa integer"))?;
+        let max_files = optional_u64(args, "max_files")?
+            .unwrap_or(DEFAULT_DIFF_FILES as u64)
+            .clamp(1, 50) as usize;
+        let max_lines = optional_u64(args, "max_lines")?
+            .unwrap_or(DEFAULT_DIFF_LINES as u64)
+            .clamp(1, 400) as usize;
+
+        let diff: SnapshotDiff = expect_ok(daemon_call(DaemonRequest::GetSnapshotDiff {
+            root_path: project,
+            snapshot_id,
+        })?)?;
+        let total_files = diff.files.len();
+        let text = if total_files == 0 {
+            format!("Snapshot #{} tidak mengubah file apa pun.", diff.snapshot_id)
+        } else {
+            let mut out = match diff.previous_snapshot_id {
+                Some(previous) => format!(
+                    "Diff snapshot #{} (dibanding #{previous}): {total_files} file berubah.",
+                    diff.snapshot_id
+                ),
+                None => format!(
+                    "Diff snapshot #{} (snapshot awal): {total_files} file berubah.",
+                    diff.snapshot_id
+                ),
+            };
+            for file in diff.files.iter().take(max_files) {
+                out.push_str(&format!(
+                    "\n\n{} {} ({})",
+                    marker(file.change),
+                    file.rel_path,
+                    change_label(file.change)
+                ));
+                if file.is_binary {
+                    out.push_str("\n  (file biner — diff baris tidak tersedia)");
+                } else if file.diff.trim().is_empty() {
+                    out.push_str("\n  (tidak ada perubahan baris)");
+                } else {
+                    let (shown, truncated) = truncate_diff_lines(&file.diff, max_lines);
+                    out.push('\n');
+                    out.push_str(&shown);
+                    if truncated {
+                        out.push_str(&format!(
+                            "\n  … diff dipotong di {max_lines} baris (naikkan max_lines untuk melihat lebih banyak)"
+                        ));
+                    }
+                }
+            }
+            if total_files > max_files {
+                out.push_str(&format!(
+                    "\n\n… dan {} file lainnya (naikkan max_files untuk melihat lebih banyak)",
+                    total_files - max_files
+                ));
+            }
+            out
+        };
+
+        let mut files_json = Vec::new();
+        for file in diff.files.iter().take(max_files) {
+            let (shown, truncated) = if file.is_binary {
+                (file.diff.clone(), false)
+            } else {
+                truncate_diff_lines(&file.diff, max_lines)
+            };
+            files_json.push(json!({
+                "rel_path": file.rel_path,
+                "change": file.change,
+                "is_binary": file.is_binary,
+                "diff": shown,
+                "diff_truncated": truncated,
+                "old_size": file.old_size,
+                "new_size": file.new_size,
+            }));
+        }
+        Ok(tool_result(
+            text,
+            Some(json!({
+                "snapshot_id": diff.snapshot_id,
+                "previous_snapshot_id": diff.previous_snapshot_id,
+                "total_files": total_files,
+                "files": files_json,
+                "omitted_files": total_files.saturating_sub(max_files),
+                "max_files": max_files,
+                "max_lines": max_lines
+            })),
+            false,
+        ))
+    }
+
+    fn tool_status(&self, args: &Map<String, Value>) -> Result<Value, RpcError> {
+        let project = required_project_path(args, "project_path")?;
+        let projects: Vec<ProjectInfo> =
+            expect_ok(daemon_call(DaemonRequest::ListProjects {
+                include_deleted: false,
+            })?)?;
+        let info = projects
+            .into_iter()
+            .find(|candidate| same_path(Path::new(&candidate.root_path), &project));
+
+        let active_runs: Vec<RunInfo> = if info.is_some() {
+            let runs: Vec<RunInfo> = expect_ok(daemon_call(DaemonRequest::ListRuns {
+                root_path: project.clone(),
+                limit: 30,
+            })?)?;
+            runs.into_iter().filter(|run| run.active).collect()
+        } else {
+            Vec::new()
+        };
+        let git = snapback_core::git::status(&project);
+
+        let mut text = format!("Status proyek: {}", project.display());
+        match &info {
+            Some(project_info) => {
+                text.push_str("\nTerdaftar di Snapback: ya");
+                text.push_str(&format!(
+                    "\nWatcher: {} (folder tersembunyi: {})",
+                    if project_info.watched { "aktif" } else { "nonaktif" },
+                    if project_info.watch_hidden { "ikut dipantau" } else { "tidak dipantau" }
+                ));
+                text.push_str(&format!(
+                    "\nSnapshot: {} | Run aktif: {}",
+                    project_info.snapshot_count,
+                    project_info.active_runs.max(active_runs.len() as u64)
+                ));
+                text.push_str(&format!(
+                    "\nRingkasan snapshot terakhir: {}",
+                    project_info
+                        .latest_summary
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("-")
+                ));
+                if let Some(agent) = project_info
+                    .active_agent
+                    .as_deref()
+                    .filter(|a| !a.trim().is_empty())
+                {
+                    text.push_str(&format!("\nAgent aktif: {agent}"));
+                }
+            }
+            None => {
+                text.push_str("\nTerdaftar di Snapback: belum");
+                text.push_str(
+                    "\nWatcher: nonaktif — proyek belum terdaftar; panggil snapback_checkpoint atau snapback_begin_run untuk mulai merekam (atau aktifkan auto-watch).",
+                );
+                text.push_str("\nSnapshot: 0 | Run aktif: 0");
+                text.push_str("\nRingkasan snapshot terakhir: -");
+            }
+        }
+        if active_runs.is_empty() {
+            text.push_str("\nRun aktif: tidak ada");
+        } else {
+            text.push_str(&format!("\nRun aktif ({}):", active_runs.len()));
+            for run in &active_runs {
+                text.push_str(&format!(
+                    "\n  - {} | {} | {} | {} file tersentuh",
+                    run.id,
+                    run.actor,
+                    run.task_summary
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or("-"),
+                    run.touched_files.len()
+                ));
+            }
+        }
+        if git.is_repo {
+            let head = git
+                .head
+                .as_deref()
+                .map(|h| if h.len() > 7 { &h[..7] } else { h })
+                .unwrap_or("-");
+            let branch = if git.detached {
+                format!("detached HEAD {head}")
+            } else {
+                git.current_branch
+                    .clone()
+                    .unwrap_or_else(|| "HEAD".to_string())
+            };
+            text.push_str(&format!(
+                "\nGit: branch {branch} | {} | HEAD {head}",
+                if git.dirty {
+                    "ada perubahan belum di-commit"
+                } else {
+                    "bersih"
+                }
+            ));
+        } else {
+            text.push_str("\nGit: bukan repositori Git (atau git tidak tersedia)");
+        }
+
+        let active_run_values: Vec<Value> = active_runs
+            .iter()
+            .map(|run| {
+                json!({
+                    "id": run.id,
+                    "actor": run.actor,
+                    "task_summary": run.task_summary,
+                    "parent_run_id": run.parent_run_id,
+                    "started_at": run.started_at,
+                    "active": run.active,
+                    "touched_file_count": run.touched_files.len()
+                })
+            })
+            .collect();
+        let structured = json!({
+            "project_path": project.to_string_lossy(),
+            "registered": info.is_some(),
+            "watched": info.as_ref().map(|p| p.watched).unwrap_or(false),
+            "watch_hidden": info.as_ref().map(|p| p.watch_hidden).unwrap_or(false),
+            "snapshot_count": info.as_ref().map(|p| p.snapshot_count).unwrap_or(0),
+            "active_run_count": info.as_ref().map(|p| p.active_runs).unwrap_or(0),
+            "active_runs": active_run_values,
+            "latest_summary": info.as_ref().and_then(|p| p.latest_summary.clone()),
+            "project": info,
+            "git": {
+                "is_repo": git.is_repo,
+                "repo_root": git.repo_root,
+                "can_manage": git.can_manage,
+                "current_branch": git.current_branch,
+                "head": git.head,
+                "detached": git.detached,
+                "dirty": git.dirty,
+                "branch_count": git.branches.len()
+            }
+        });
+        Ok(tool_result(text, Some(structured), false))
     }
 
     fn tool_restore(&self, args: &Map<String, Value>) -> Result<Value, RpcError> {
@@ -602,6 +967,130 @@ fn auto_activate_enabled() -> bool {
     }
 }
 
+fn auto_run_enabled() -> bool {
+    match std::env::var(AUTO_RUN_ENV) {
+        Ok(raw) => matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        Err(_) => false,
+    }
+}
+
+fn source_for_client(client_name: &str) -> String {
+    let client = sanitize_actor(client_name);
+    if client.is_empty() {
+        "mcp".to_string()
+    } else {
+        format!("mcp:{client}")
+    }
+}
+
+fn is_auto_run(run: &RunInfo) -> bool {
+    run.task_summary
+        .as_deref()
+        .map(|summary| summary.trim_start().starts_with(AUTO_RUN_TASK_PREFIX))
+        .unwrap_or(false)
+}
+
+/// Close auto-runs left active by a previous MCP process that was killed
+/// before it could call EndRun. Only runs tagged with the auto-run marker are
+/// touched; manual runs are left alone.
+fn reap_stale_auto_runs(project: &Path) {
+    let runs: Vec<RunInfo> = match daemon_call(DaemonRequest::ListRuns {
+        root_path: project.to_path_buf(),
+        limit: 200,
+    }) {
+        Ok(response) => match expect_ok(response) {
+            Ok(runs) => runs,
+            Err(err) => {
+                tracing::debug!(message = %err.message, "gagal membaca run untuk pembersihan auto-run");
+                return;
+            }
+        },
+        Err(err) => {
+            tracing::debug!(message = %err.message, "gagal menghubungi daemon untuk pembersihan auto-run");
+            return;
+        }
+    };
+    for run in runs.into_iter().filter(|run| run.active && is_auto_run(run)) {
+        match daemon_call(DaemonRequest::EndRun {
+            run_id: run.id.clone(),
+        }) {
+            Ok(DaemonResponse::Ok { .. }) => {
+                tracing::info!(run_id = %run.id, "auto-run MCP lama ditutup saat pembersihan");
+            }
+            Ok(DaemonResponse::Err { message }) => {
+                tracing::debug!(run_id = %run.id, %message, "auto-run MCP lama gagal ditutup");
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::debug!(
+                    run_id = %run.id,
+                    message = %err.message,
+                    "auto-run MCP lama gagal ditutup"
+                );
+            }
+        }
+    }
+}
+
+/// Opt-in (`SNAPBACK_MCP_AUTO_RUN=1`): wrap the whole MCP connection in one
+/// run so each client session can be undone as a unit, even if the agent
+/// never calls snapback_begin_run. Default is off.
+fn start_auto_run(client_name: &str) -> Option<String> {
+    if !auto_run_enabled() {
+        return None;
+    }
+    let candidate = env_path("SNAPBACK_PROJECT_PATH").or_else(|| std::env::current_dir().ok())?;
+    let canonical = match validate_project_path(&candidate.to_string_lossy()) {
+        Ok(path) => path,
+        Err(err) => {
+            tracing::debug!(path = %candidate.display(), %err, "project MCP tidak valid untuk auto-run");
+            return None;
+        }
+    };
+    if is_risky_project_root(&canonical) {
+        tracing::debug!(path = %canonical.display(), "folder induk/sistem dilewati untuk auto-run");
+        return None;
+    }
+    let _ = watch_project_best_effort(&canonical, "auto-run");
+    reap_stale_auto_runs(&canonical);
+
+    let client = client_name.trim();
+    let task_summary = if client.is_empty() {
+        AUTO_RUN_TASK_PREFIX.to_string()
+    } else {
+        format!("{AUTO_RUN_TASK_PREFIX} ({client})")
+    };
+    match daemon_call(DaemonRequest::BeginRun {
+        root_path: canonical.clone(),
+        parent_run_id: None,
+        actor: source_for_client(client_name),
+        task_summary: Some(task_summary),
+    }) {
+        Ok(DaemonResponse::Ok { data }) => match serde_json::from_value::<RunInfo>(data) {
+            Ok(run) => {
+                tracing::info!(run_id = %run.id, path = %canonical.display(), "auto-run MCP dimulai");
+                Some(run.id)
+            }
+            Err(err) => {
+                tracing::warn!(%err, "respons BeginRun auto-run tidak dikenali");
+                None
+            }
+        },
+        Ok(DaemonResponse::Err { message }) => {
+            tracing::warn!(%message, "gagal memulai auto-run MCP");
+            None
+        }
+        Ok(_) => None,
+        Err(err) => {
+            tracing::warn!(message = %err.message, "gagal memulai auto-run MCP");
+            None
+        }
+    }
+}
+
 fn env_path(key: &str) -> Option<PathBuf> {
     std::env::var_os(key)
         .map(PathBuf::from)
@@ -797,6 +1286,28 @@ fn marker(kind: FileChangeKind) -> &'static str {
     }
 }
 
+fn change_label(kind: FileChangeKind) -> &'static str {
+    match kind {
+        FileChangeKind::Added => "Baru",
+        FileChangeKind::Modified => "Diubah",
+        FileChangeKind::Deleted => "Dihapus",
+    }
+}
+
+fn truncate_diff_lines(diff: &str, max_lines: usize) -> (String, bool) {
+    let lines: Vec<&str> = diff.lines().collect();
+    if lines.len() <= max_lines {
+        (diff.to_string(), false)
+    } else {
+        let mut out = lines[..max_lines].join("\n");
+        out.push_str(&format!(
+            "\n… ({} baris lagi dipotong)",
+            lines.len() - max_lines
+        ));
+        (out, true)
+    }
+}
+
 fn short_hash(hash: &Option<String>) -> String {
     match hash {
         Some(value) if value.len() > 12 => format!("{}…", &value[..12]),
@@ -809,7 +1320,15 @@ fn tools_catalog() -> Value {
     json!([
         {
             "name": "snapback_checkpoint",
+            "title": "Checkpoint Snapback",
             "description": "Buat snapshot/checkpoint lokal proyek dengan alasan dari prompt AI. Gunakan sebelum atau sesudah langkah besar agar user bisa kembali ke titik aman ini.",
+            "annotations": {
+                "title": "Checkpoint Snapback",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -821,7 +1340,15 @@ fn tools_catalog() -> Value {
         },
         {
             "name": "snapback_begin_run",
-            "description": "Mulai sesi agent / subagent yang tercatat. Mengambil snapshot baseline dan mengembalikan run_id untuk end_run atau undo selektif.",
+            "title": "Mulai sesi Snapback",
+            "description": "Mulai sesi agent / subagent yang tercatat untuk SATU tugas (bukan sekali per koneksi). Mengambil snapshot baseline dan mengembalikan run_id untuk end_run atau undo selektif.",
+            "annotations": {
+                "title": "Mulai sesi Snapback",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -835,7 +1362,15 @@ fn tools_catalog() -> Value {
         },
         {
             "name": "snapback_end_run",
-            "description": "Akhiri sesi agent / subagent: mengambil snapshot akhir dan menghitung file yang tersentuh sesi tersebut.",
+            "title": "Akhiri sesi Snapback",
+            "description": "Akhiri sesi agent / subagent segera setelah tugas selesai: mengambil snapshot akhir dan menghitung file yang tersentuh sesi tersebut.",
+            "annotations": {
+                "title": "Akhiri sesi Snapback",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -846,7 +1381,15 @@ fn tools_catalog() -> Value {
         },
         {
             "name": "snapback_list",
-            "description": "Tampilkan daftar snapshot proyek (terbaru dulu) beserta ringkasan bahasa manusia, label, dan jumlah perubahan.",
+            "title": "Daftar snapshot Snapback",
+            "description": "Tampilkan daftar snapshot proyek (terbaru dulu) beserta ringkasan bahasa manusia, label, dan jumlah perubahan. Hanya membaca; tidak mendaftarkan atau memantau proyek.",
+            "annotations": {
+                "title": "Daftar snapshot Snapback",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -857,8 +1400,77 @@ fn tools_catalog() -> Value {
             }
         },
         {
+            "name": "snapback_runs",
+            "title": "Daftar sesi Snapback",
+            "description": "Tampilkan daftar sesi/run agent (baru dulu) beserta actor, waktu, tugas, status aktif/selesai, dan file yang tersentuh (dibatasi agar hemat konteks). Hanya membaca; tidak mendaftarkan atau memantau proyek. Gunakan untuk menemukan run_id sebelum undo_run atau melihat file yang akan terdampak.",
+            "annotations": {
+                "title": "Daftar sesi Snapback",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_path": { "type": "string", "description": "Path absolut folder proyek." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Jumlah sesi maksimal (default 20)." }
+                },
+                "required": ["project_path"]
+            }
+        },
+        {
+            "name": "snapback_diff",
+            "title": "Diff snapshot Snapback",
+            "description": "Tampilkan daftar file dan diff baris untuk sebuah snapshot dibanding snapshot sebelumnya. Output dibatasi jumlah file dan baris per file (bisa dinaikkan lewat max_files/max_lines). Hanya membaca; tidak mendaftarkan atau memantau proyek.",
+            "annotations": {
+                "title": "Diff snapshot Snapback",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_path": { "type": "string", "description": "Path absolut folder proyek." },
+                    "snapshot_id": { "type": "integer", "description": "ID snapshot yang ingin dilihat diff-nya." },
+                    "max_files": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Jumlah file maksimal yang ditampilkan (default 12)." },
+                    "max_lines": { "type": "integer", "minimum": 1, "maximum": 400, "description": "Jumlah baris diff maksimal per file (default 80)." }
+                },
+                "required": ["project_path", "snapshot_id"]
+            }
+        },
+        {
+            "name": "snapback_status",
+            "title": "Status proyek Snapback",
+            "description": "Ringkasan kondisi proyek: terdaftar di Snapback atau belum, watcher aktif/tidak, folder tersembunyi, jumlah snapshot, ringkasan terakhir, daftar run aktif, dan branch/status Git. Hanya membaca; tidak mendaftarkan atau memantau proyek.",
+            "annotations": {
+                "title": "Status proyek Snapback",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_path": { "type": "string", "description": "Path absolut folder proyek." }
+                },
+                "required": ["project_path"]
+            }
+        },
+        {
             "name": "snapback_restore",
-            "description": "Kembalikan proyek atau sebagian file ke snapshot tertentu, atau undo satu run/subagent. Hasil sukses berisi daftar file yang berubah dan pesan konteks untuk disinkronkan ke ingatan AI. Jika ada konflik atau agent masih menulis, hasil isError=true menjelaskan langkah berikutnya.",
+            "title": "Pulihkan proyek Snapback",
+            "description": "Kembalikan proyek atau sebagian file ke snapshot tertentu, atau undo satu run/subagent. Bersifat destruktif: sebelum memanggil, tampilkan daftar file yang akan dipulihkan/dihapus dan minta konfirmasi user; undo_run mencakup semua perubahan selama run termasuk editan manual. Hasil sukses berisi daftar file yang berubah dan pesan konteks untuk disinkronkan ke ingatan AI. Jika ada konflik atau agent masih menulis, hasil isError=true menjelaskan langkah berikutnya.",
+            "annotations": {
+                "title": "Pulihkan proyek Snapback",
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -917,12 +1529,19 @@ pub async fn run() -> Result<()> {
         .with_ansi(false)
         .try_init();
 
-    let mut reader = BufReader::new(tokio::io::stdin()).lines();
-    let mut writer = tokio::io::BufWriter::new(tokio::io::stdout());
     let mut server = McpServer::new();
 
     // Activate Snapback in the background as soon as an MCP client connects.
     start_auto_watch();
+
+    let result = serve_stdio(&mut server).await;
+    server.finish_auto_run();
+    result
+}
+
+async fn serve_stdio(server: &mut McpServer) -> Result<()> {
+    let mut reader = BufReader::new(tokio::io::stdin()).lines();
+    let mut writer = tokio::io::BufWriter::new(tokio::io::stdout());
 
     while let Some(line) = reader.next_line().await? {
         let trimmed = line.trim();

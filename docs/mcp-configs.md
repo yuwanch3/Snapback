@@ -403,10 +403,27 @@ Banyak klien MCP lain (mis. Roo Code, Jan, LibreChat, atau wrapper kustom) memak
 | Tool | Argumen wajib | Argumen opsional | Kegunaan |
 |---|---|---|---|
 | `snapback_checkpoint` | `project_path` | `reason` | Simpan snapshot dengan ringkasan bahasa manusia; `reason` disimpan sebagai label. Snapshot mencatat branch dan HEAD Git saat itu. |
-| `snapback_begin_run` | `project_path`, `actor`, `task_summary` | `parent_run_id` | Mulai sesi/subagent; mengembalikan `run_id` untuk `end_run` atau undo selektif. |
-| `snapback_end_run` | `run_id` | — | Akhiri sesi; snapshot akhir dan file tersentuh dihitung. |
-| `snapback_list` | `project_path` | `limit` (1–200, default 20) | Daftar snapshot terbaru beserta ringkasan dan label. |
-| `snapback_restore` | `project_path` | `snapshot_id`, `scope`, `force_overwrite_conflicts`, `ignore_active_edits`, `switch_branch`, `ignore_branch_mismatch`, `files` (khusus `undo_run`) | Pulihkan proyek penuh, file terpilih, atau undo satu sesi/subagent. |
+| `snapback_begin_run` | `project_path`, `actor`, `task_summary` | `parent_run_id` | Mulai sesi/subagent untuk **satu tugas** (bukan sekali per koneksi); mengembalikan `run_id` untuk `end_run` atau undo selektif. |
+| `snapback_end_run` | `run_id` | — | Akhiri sesi segera setelah tugas selesai; snapshot akhir dan file tersentuh dihitung. |
+| `snapback_list` | `project_path` | `limit` (1–200, default 20) | Daftar snapshot terbaru beserta ringkasan dan label. Hanya membaca; tidak mendaftarkan atau memantau proyek. |
+| `snapback_runs` | `project_path` | `limit` (1–100, default 20) | Daftar sesi/run (actor, waktu, tugas, aktif/selesai, file tersentuh; maksimal 30 file per sesi di output). Hanya membaca. |
+| `snapback_diff` | `project_path`, `snapshot_id` | `max_files` (1–50, default 12), `max_lines` (1–400, default 80) | Daftar file + diff baris sebuah snapshot dibanding snapshot sebelumnya; output dipotong sesuai batas. Hanya membaca. |
+| `snapback_status` | `project_path` | — | Status proyek: terdaftar atau belum, watcher, folder tersembunyi, jumlah snapshot, ringkasan terakhir, run aktif, dan branch/status Git. Hanya membaca; tidak mendaftarkan atau memantau proyek. |
+| `snapback_restore` | `project_path` | `snapshot_id`, `scope`, `force_overwrite_conflicts`, `ignore_active_edits`, `switch_branch`, `ignore_branch_mismatch`, `files` (khusus `undo_run`) | Pulihkan proyek penuh, file terpilih, atau undo satu sesi/subagent. Destruktif: tampilkan daftar file dan minta konfirmasi user lebih dulu. |
+
+Annotations MCP: `snapback_list`, `snapback_runs`, `snapback_diff`, dan `snapback_status` ditandai `readOnlyHint: true`, `idempotentHint: true` dan tidak memiliki efek samping (tidak mendaftarkan/memantau proyek). `snapback_restore` ditandai `destructiveHint: true`; `snapback_checkpoint`, `snapback_begin_run`, dan `snapback_end_run` bukan read-only. Semua tool memakai `openWorldHint: false`.
+
+Disiplin run dan `undo_run`:
+
+- Panggil `snapback_begin_run` sebelum mulai mengubah file untuk setiap tugas dan `snapback_end_run` segera setelah tugas selesai — bukan sekali per koneksi. Simpan `run_id`; bila hilang setelah chat baru atau konteks penuh, cari lewat `snapback_runs` (actor, waktu, tugas, file tersentuh).
+- `undo_run` membatalkan **semua** perubahan file sejak snapshot awal run sampai akhir run, termasuk editan manual user yang terjadi di rentang waktu itu, bukan hanya perubahan AI.
+- Sebelum memanggil `snapback_restore`, tampilkan daftar file yang akan dipulihkan/dihapus (dari `snapback_runs` atau `snapback_diff`) dan minta konfirmasi user.
+
+Auto-run per koneksi (opsional, default mati):
+
+- Set `SNAPBACK_MCP_AUTO_RUN=1` (nilai `true`, `yes`, `on` juga diterima) agar `snapback mcp` membuka satu run saat `initialize` (actor `mcp:<client>`, ringkasan `Sesi MCP otomatis (<client>)`) dan menutupnya saat koneksi berakhir/EOF. Seluruh perubahan selama koneksi, termasuk editan manual, masuk run itu.
+- Jika proses MCP dimatikan paksa sehingga run tidak tertutup, proses auto-run berikutnya untuk proyek yang sama menutup run otomatis basi yang bertanda `Sesi MCP otomatis` sebelum membuka run baru. Run manual tidak disentuh.
+- Karena auto-run membungkus seluruh koneksi, jangan gabungkan dengan `begin_run`/`end_run` per tugas pada client yang sama; pilih salah satu. Default mati supaya agent memakai run per tugas.
 
 Bentuk `scope`:
 

@@ -184,6 +184,8 @@ export const id = {
   // Hubungkan AI
   mcpTitle: "Hubungkan AI",
   mcpSub: "Config lama dicadangkan dulu sebelum diubah. Mulai ulang aplikasi AI setelah memasang.",
+  mcpInfo:
+    "Setelah terhubung, AI bisa membaca snapshot, sesi, diff, dan status proyek, lalu memulihkan file setelah konfirmasi. undo_run mencakup semua perubahan selama sesi, termasuk editan manual. Auto-run sesi opsional: SNAPBACK_MCP_AUTO_RUN=1 (default mati).",
   mcpDetecting: "Mendeteksi config aplikasi AI…",
   mcpEmpty: "Tidak ada aplikasi AI yang terdeteksi di komputer ini.",
   mcpInstall: "Pasang",

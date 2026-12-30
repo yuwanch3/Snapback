@@ -59,35 +59,39 @@ impl TestEnv {
         std::fs::read_to_string(self.project.join(rel)).unwrap()
     }
 
-    fn spawn_mcp(&self) -> McpClient {
+    fn base_mcp_command(&self) -> Command {
         let mut cmd = Command::new(snapback_bin());
         cmd.arg("mcp")
             .current_dir(&self.project)
             .env("SNAPBACK_DATA_DIR", &self.data_dir)
             .env("SNAPBACK_IPC_NAME", &self.ipc_name)
-            .env("SNAPBACK_MCP_AUTO_ACTIVATE", "0")
             .env_remove("SNAPBACK_PROJECT_PATH")
+            .env_remove("SNAPBACK_MCP_AUTO_RUN")
             .env_remove("RUST_LOG")
             .env_remove("SNAPBACK_DAEMON_BIN")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        cmd
+    }
+
+    fn spawn_mcp(&self) -> McpClient {
+        let mut cmd = self.base_mcp_command();
+        cmd.env("SNAPBACK_MCP_AUTO_ACTIVATE", "0");
         McpClient::spawn(cmd)
     }
 
     fn spawn_mcp_with_auto(&self) -> McpClient {
-        let mut cmd = Command::new(snapback_bin());
-        cmd.arg("mcp")
-            .current_dir(&self.project)
-            .env("SNAPBACK_DATA_DIR", &self.data_dir)
-            .env("SNAPBACK_IPC_NAME", &self.ipc_name)
-            .env_remove("SNAPBACK_MCP_AUTO_ACTIVATE")
-            .env_remove("SNAPBACK_PROJECT_PATH")
-            .env_remove("RUST_LOG")
-            .env_remove("SNAPBACK_DAEMON_BIN")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let mut cmd = self.base_mcp_command();
+        cmd.env_remove("SNAPBACK_MCP_AUTO_ACTIVATE");
+        McpClient::spawn(cmd)
+    }
+
+    fn spawn_mcp_with_env(&self, envs: &[(&str, &str)]) -> McpClient {
+        let mut cmd = self.base_mcp_command();
+        for (key, value) in envs {
+            cmd.env(key, value);
+        }
         McpClient::spawn(cmd)
     }
 
@@ -242,6 +246,12 @@ impl McpClient {
         let status = self.child.wait().expect("wait MCP process");
         assert!(status.success(), "MCP server keluar dengan status {status:?}");
     }
+
+    fn kill_hard(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.stdin.take();
+    }
 }
 
 impl Drop for McpClient {
@@ -271,13 +281,37 @@ fn handshake_and_tools_list_are_pure_jsonrpc_on_stdout() {
         "snapback_begin_run",
         "snapback_end_run",
         "snapback_list",
+        "snapback_runs",
+        "snapback_diff",
+        "snapback_status",
         "snapback_restore",
     ] {
         assert!(names.contains(&expected), "tool {expected} hilang dari {names:?}");
     }
+    let read_only = [
+        "snapback_list",
+        "snapback_runs",
+        "snapback_diff",
+        "snapback_status",
+    ];
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert!(tool["description"].as_str().map(|d| !d.is_empty()).unwrap_or(false));
+        let name = tool["name"].as_str().unwrap();
+        let annotations = &tool["annotations"];
+        assert_eq!(
+            annotations["readOnlyHint"],
+            json!(read_only.contains(&name)),
+            "readOnlyHint salah untuk {name}"
+        );
+        assert_eq!(
+            annotations["destructiveHint"],
+            json!(name == "snapback_restore"),
+            "destructiveHint salah untuk {name}"
+        );
+        assert_eq!(annotations["idempotentHint"], json!(read_only.contains(&name)));
+        assert_eq!(annotations["openWorldHint"], json!(false));
+        assert!(annotations["title"].as_str().map(|t| !t.is_empty()).unwrap_or(false));
     }
 
     // Ping works after initialize (it did not require initialization, but must respond).
@@ -623,6 +657,324 @@ fn mcp_auto_activates_daemon_and_watches_project() {
     assert!(recorded, "perubahan pertama agent harus tercatat otomatis");
 
     mcp.close();
+    env.stop_daemon();
+}
+
+fn same_root(root: &str, target: &Path) -> bool {
+    fn norm(path: &Path) -> String {
+        let text = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+        text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+    }
+    let target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    norm(Path::new(root)) == norm(&target)
+}
+
+#[test]
+fn diff_runs_and_status_tools_return_read_only_views() {
+    let env = TestEnv::new();
+    env.write("src/app.txt", "baris satu\nbaris dua\n");
+    let mut mcp = env.spawn_mcp();
+    mcp.initialize();
+
+    let first = mcp.call_tool(
+        "snapback_checkpoint",
+        json!({ "project_path": env.project, "reason": "Awal" }),
+    );
+    let first_id = first["structuredContent"]["id"].as_i64().unwrap();
+    env.write("src/app.txt", "baris satu\nbaris dua diubah\nbaris tiga\n");
+    let second = mcp.call_tool(
+        "snapback_checkpoint",
+        json!({ "project_path": env.project, "reason": "Ubah app" }),
+    );
+    let second_id = second["structuredContent"]["id"].as_i64().unwrap();
+
+    // snapback_diff shows the file list and line diff relative to the previous snapshot.
+    let diff = mcp.call_tool(
+        "snapback_diff",
+        json!({ "project_path": env.project, "snapshot_id": second_id }),
+    );
+    assert_eq!(diff["isError"], false);
+    assert_eq!(diff["structuredContent"]["snapshot_id"], json!(second_id));
+    assert_eq!(diff["structuredContent"]["previous_snapshot_id"], json!(first_id));
+    let files = diff["structuredContent"]["files"].as_array().unwrap();
+    assert!(files.iter().any(|f| f["rel_path"] == "src/app.txt"));
+    let diff_text = diff["content"][0]["text"].as_str().unwrap();
+    assert!(diff_text.contains("src/app.txt"), "diff tanpa file: {diff_text}");
+    assert!(diff_text.contains("baris dua diubah"), "diff tanpa isi: {diff_text}");
+
+    // Output is capped and says so when truncated.
+    let capped = mcp.call_tool(
+        "snapback_diff",
+        json!({ "project_path": env.project, "snapshot_id": second_id, "max_lines": 1 }),
+    );
+    let capped_files = capped["structuredContent"]["files"].as_array().unwrap();
+    assert_eq!(capped_files[0]["diff_truncated"], true);
+    assert!(capped["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("dipotong"));
+
+    // snapback_runs lists the run with touched files and enough detail for confirmation.
+    let run = mcp.call_tool(
+        "snapback_begin_run",
+        json!({
+            "project_path": env.project,
+            "actor": "opencode/test",
+            "task_summary": "Ubah README"
+        }),
+    );
+    let run_id = run["structuredContent"]["id"].as_str().unwrap().to_string();
+    env.write("README.md", "dokumentasi baru\n");
+    let ended = mcp.call_tool("snapback_end_run", json!({ "run_id": run_id }));
+    assert_eq!(ended["isError"], false);
+
+    let runs = mcp.call_tool("snapback_runs", json!({ "project_path": env.project }));
+    assert_eq!(runs["isError"], false);
+    let run_entries = runs["structuredContent"]["runs"].as_array().unwrap();
+    let listed = run_entries
+        .iter()
+        .find(|r| r["id"] == run_id.as_str())
+        .expect("run ada di daftar");
+    assert_eq!(listed["actor"], "opencode/test");
+    assert_eq!(listed["active"], false);
+    assert!(listed["touched_files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["rel_path"] == "README.md"));
+    let runs_text = runs["content"][0]["text"].as_str().unwrap();
+    assert!(runs_text.contains(&run_id));
+    assert!(runs_text.contains("README.md"));
+    assert!(runs_text.contains("termasuk editan manual"));
+
+    // snapback_status reports registration, watcher state, snapshots and Git state.
+    let status = mcp.call_tool("snapback_status", json!({ "project_path": env.project }));
+    assert_eq!(status["isError"], false);
+    let data = &status["structuredContent"];
+    assert_eq!(data["registered"], true);
+    assert_eq!(data["snapshot_count"].as_u64().unwrap() >= 2, true);
+    assert_eq!(data["git"]["is_repo"], false);
+    let status_text = status["content"][0]["text"].as_str().unwrap();
+    assert!(status_text.contains("Terdaftar di Snapback: ya"));
+    assert!(status_text.contains("bukan repositori Git"));
+
+    mcp.close();
+    env.stop_daemon();
+}
+
+#[test]
+fn read_only_tools_do_not_register_or_watch_project() {
+    let env = TestEnv::new();
+    let neutral = TempDir::new().unwrap();
+    let neutral_str = neutral.path().to_string_lossy().to_string();
+    let mut mcp = env.spawn_mcp_with_env(&[
+        ("SNAPBACK_MCP_AUTO_ACTIVATE", "1"),
+        ("SNAPBACK_PROJECT_PATH", neutral_str.as_str()),
+    ]);
+    mcp.initialize();
+
+    // Auto-watch is active for the neutral folder, proving auto-activation is on.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut neutral_watched = false;
+    while Instant::now() < deadline {
+        if let Some(status) = env.try_cli_json(&["status", "--json"]) {
+            if let Some(projects) = status["projects"].as_array() {
+                neutral_watched = projects.iter().any(|p| {
+                    p["root_path"]
+                        .as_str()
+                        .map(|root| same_root(root, neutral.path()))
+                        .unwrap_or(false)
+                });
+            }
+        }
+        if neutral_watched {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(neutral_watched, "auto-watch harus aktif untuk folder netral");
+
+    // Read-only tools on another folder must not register or watch it.
+    let status = mcp.call_tool("snapback_status", json!({ "project_path": env.project }));
+    assert_eq!(status["isError"], false);
+    assert_eq!(status["structuredContent"]["registered"], false);
+    assert_eq!(status["structuredContent"]["watched"], false);
+    assert!(status["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Terdaftar di Snapback: belum"));
+
+    let list = mcp.call_tool_error("snapback_list", json!({ "project_path": env.project }));
+    assert!(list.get("error").is_some(), "list harus error tanpa registrasi: {list}");
+    let runs = mcp.call_tool_error("snapback_runs", json!({ "project_path": env.project }));
+    assert!(runs.get("error").is_some(), "runs harus error tanpa registrasi: {runs}");
+    let diff = mcp.call_tool_error(
+        "snapback_diff",
+        json!({ "project_path": env.project, "snapshot_id": 1 }),
+    );
+    assert!(diff.get("error").is_some(), "diff harus error tanpa registrasi: {diff}");
+
+    let status = env.try_cli_json(&["status", "--json"]).expect("status json");
+    let projects = status["projects"].as_array().unwrap();
+    assert!(
+        !projects.iter().any(|p| {
+            p["root_path"]
+                .as_str()
+                .map(|root| same_root(root, &env.project))
+                .unwrap_or(false)
+        }),
+        "tool read-only mendaftarkan proyek: {projects:?}"
+    );
+
+    mcp.close();
+    env.stop_daemon();
+}
+
+#[test]
+fn mcp_auto_run_is_opt_in_and_reaps_stale_auto_runs() {
+    let env = TestEnv::new();
+    env.write("main.rs", "fn main() {}\n");
+
+    // Default: auto-run is OFF, so merely connecting does not open a run.
+    let mut mcp = env.spawn_mcp();
+    mcp.initialize();
+    let err = mcp.call_tool_error("snapback_runs", json!({ "project_path": env.project }));
+    assert!(
+        err.get("error").is_some(),
+        "auto-run default harus mati (proyek belum terdaftar): {err}"
+    );
+    mcp.close();
+    env.stop_daemon();
+
+    let auto_env = [
+        ("SNAPBACK_MCP_AUTO_ACTIVATE", "0"),
+        ("SNAPBACK_MCP_AUTO_RUN", "1"),
+    ];
+
+    // Opt-in: initialize opens one auto-run; EOF closes it and captures edits.
+    let mut mcp = env.spawn_mcp_with_env(&auto_env);
+    let init = mcp.initialize();
+    assert!(init["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("Auto-run MCP AKTIF"));
+    let runs = env.try_cli_json(&["runs", "--json"]).expect("runs json");
+    let auto_run = runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["active"] == true && r["actor"] == "mcp:snapback-test")
+        .expect("auto-run aktif setelah initialize")
+        .clone();
+    let auto_id = auto_run["id"].as_str().unwrap().to_string();
+    assert!(auto_run["task_summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("Sesi MCP otomatis"));
+
+    env.write("auto.txt", "ditulis saat auto-run\n");
+    mcp.close();
+
+    let runs = env.try_cli_json(&["runs", "--json"]).expect("runs json");
+    let ended = runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == auto_id.as_str())
+        .expect("run auto ada setelah EOF");
+    assert_eq!(ended["active"], false, "auto-run harus ditutup saat EOF");
+    assert!(ended["touched_files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["rel_path"] == "auto.txt"));
+
+    // Process killed without EOF leaves the auto-run active; next auto-run startup closes it.
+    let mut stale = env.spawn_mcp_with_env(&auto_env);
+    stale.initialize();
+    let runs = env.try_cli_json(&["runs", "--json"]).expect("runs json");
+    let stale_id = runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["active"] == true)
+        .expect("auto-run aktif")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    stale.kill_hard();
+    let runs = env.try_cli_json(&["runs", "--json"]).expect("runs json");
+    assert_eq!(
+        runs.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == stale_id.as_str())
+            .unwrap()["active"],
+        true,
+        "run yang ditinggal proses mati masih aktif"
+    );
+
+    let mut next = env.spawn_mcp_with_env(&auto_env);
+    next.initialize();
+    let runs = env.try_cli_json(&["runs", "--json"]).expect("runs json");
+    let stale_after = runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == stale_id.as_str())
+        .unwrap();
+    assert_eq!(
+        stale_after["active"], false,
+        "auto-run lama harus ditutup saat startup auto-run berikutnya"
+    );
+    let active_auto: Vec<&Value> = runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["active"] == true && r["task_summary"]
+            .as_str()
+            .map(|s| s.starts_with("Sesi MCP otomatis"))
+            .unwrap_or(false))
+        .collect();
+    assert_eq!(active_auto.len(), 1, "hanya satu auto-run aktif: {active_auto:?}");
+    let next_auto_id = active_auto[0]["id"].as_str().unwrap().to_string();
+    assert_ne!(next_auto_id, stale_id);
+
+    // Manual runs are never reaped by auto-run cleanup.
+    let manual = next.call_tool(
+        "snapback_begin_run",
+        json!({
+            "project_path": env.project,
+            "actor": "manual-runner",
+            "task_summary": "Tugas manual"
+        }),
+    );
+    let manual_id = manual["structuredContent"]["id"].as_str().unwrap().to_string();
+    next.close();
+    let runs = env.try_cli_json(&["runs", "--json"]).expect("runs json");
+    assert_eq!(
+        runs.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == manual_id.as_str())
+            .unwrap()["active"],
+        true,
+        "run manual tidak ikut ditutup saat auto-run ditutup"
+    );
+
+    let mut third = env.spawn_mcp_with_env(&auto_env);
+    third.initialize();
+    let runs = env.try_cli_json(&["runs", "--json"]).expect("runs json");
+    assert_eq!(
+        runs.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == manual_id.as_str())
+            .unwrap()["active"],
+        true,
+        "pembersihan auto-run tidak boleh menutup run manual"
+    );
+    third.close();
     env.stop_daemon();
 }
 

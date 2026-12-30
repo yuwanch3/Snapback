@@ -916,6 +916,9 @@ pub fn run(client: Option<String>, install: bool, json: bool) -> Result<i32> {
     } else {
         println!("Semua config terpilih sudah berisi entri Snapback.");
     }
+    println!(
+        "Tool MCP: checkpoint, begin/end run, list, runs, diff, status, restore (baca saja tanpa efek samping; restore destruktif dan minta konfirmasi). Auto-run sesi opsional: SNAPBACK_MCP_AUTO_RUN=1 (default mati)."
+    );
     Ok(0)
 }
 

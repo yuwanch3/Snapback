@@ -231,7 +231,7 @@ impl Screen for McpScreen {
             // Keep the layout stable; message shown below the list.
         }
         // Reserve rows for blanks/actions/note at the bottom.
-        let fixed_bottom = if self.show_others { 4 } else { 5 };
+        let fixed_bottom = if self.show_others { 6 } else { 7 };
         let visible_clients = (area.height as usize)
             .saturating_sub(lines.len() + fixed_bottom)
             .max(1);
@@ -349,6 +349,28 @@ impl Screen for McpScreen {
                     lang,
                     "File config lama dicadangkan otomatis sebelum diubah.",
                     "Existing config files are backed up automatically before editing."
+                )
+            ),
+            theme.secondary(),
+        ));
+        lines.push(line_of(
+            format!(
+                "  {}",
+                tr(
+                    lang,
+                    "AI bisa baca snapshot, sesi, diff, dan status; restore minta konfirmasi.",
+                    "AI can read snapshots, runs, diffs, and status; restore asks for confirmation."
+                )
+            ),
+            theme.secondary(),
+        ));
+        lines.push(line_of(
+            format!(
+                "  {}",
+                tr(
+                    lang,
+                    "Auto-run sesi opsional: SNAPBACK_MCP_AUTO_RUN=1 (default mati).",
+                    "Optional session auto-run: SNAPBACK_MCP_AUTO_RUN=1 (off by default)."
                 )
             ),
             theme.secondary(),

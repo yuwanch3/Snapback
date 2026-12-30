@@ -186,6 +186,8 @@ export const en: T = {
   // Connect AI
   mcpTitle: "Connect AI",
   mcpSub: "Existing config is backed up before any change. Restart the AI app after installing.",
+  mcpInfo:
+    "Once connected, the AI can read snapshots, sessions, diffs, and project status, then restore files after confirmation. undo_run covers all changes during a session, including manual edits. Optional session auto-run: SNAPBACK_MCP_AUTO_RUN=1 (off by default).",
   mcpDetecting: "Detecting AI app configs…",
   mcpEmpty: "No AI apps detected on this computer.",
   mcpInstall: "Install",

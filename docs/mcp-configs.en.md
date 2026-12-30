@@ -403,10 +403,27 @@ Many other MCP clients (e.g. Roo Code, Jan, LibreChat, or custom wrappers) use t
 | Tool | Required arguments | Optional arguments | Purpose |
 |---|---|---|---|
 | `snapback_checkpoint` | `project_path` | `reason` | Save a snapshot with a human-language summary; `reason` is stored as the label. The snapshot records the Git branch and HEAD at that time. |
-| `snapback_begin_run` | `project_path`, `actor`, `task_summary` | `parent_run_id` | Start a session/subagent; returns a `run_id` for `end_run` or selective undo. |
-| `snapback_end_run` | `run_id` | — | End the session; the final snapshot and touched files are computed. |
-| `snapback_list` | `project_path` | `limit` (1–200, default 20) | List recent snapshots with their summaries and labels. |
-| `snapback_restore` | `project_path` | `snapshot_id`, `scope`, `force_overwrite_conflicts`, `ignore_active_edits`, `switch_branch`, `ignore_branch_mismatch`, `files` (only for `undo_run`) | Restore the full project, selected files, or undo one session/subagent. |
+| `snapback_begin_run` | `project_path`, `actor`, `task_summary` | `parent_run_id` | Start a session/subagent for **one task** (not once per connection); returns a `run_id` for `end_run` or selective undo. |
+| `snapback_end_run` | `run_id` | — | End the session right after the task finishes; the final snapshot and touched files are computed. |
+| `snapback_list` | `project_path` | `limit` (1–200, default 20) | List recent snapshots with their summaries and labels. Read-only; never registers or watches the project. |
+| `snapback_runs` | `project_path` | `limit` (1–100, default 20) | List sessions/runs (actor, time, task, active/ended, touched files; output capped at 30 files per session). Read-only. |
+| `snapback_diff` | `project_path`, `snapshot_id` | `max_files` (1–50, default 12), `max_lines` (1–400, default 80) | File list + line diff of one snapshot versus its predecessor; output is capped. Read-only. |
+| `snapback_status` | `project_path` | — | Project status: registered or not, watcher, hidden-folder watching, snapshot count, latest summary, active runs, and Git branch/status. Read-only; never registers or watches the project. |
+| `snapback_restore` | `project_path` | `snapshot_id`, `scope`, `force_overwrite_conflicts`, `ignore_active_edits`, `switch_branch`, `ignore_branch_mismatch`, `files` (only for `undo_run`) | Restore the full project, selected files, or undo one session/subagent. Destructive: show the file list and ask the user to confirm first. |
+
+MCP annotations: `snapback_list`, `snapback_runs`, `snapback_diff`, and `snapback_status` carry `readOnlyHint: true`, `idempotentHint: true`, and have no side effects (they never register or watch a project). `snapback_restore` carries `destructiveHint: true`; `snapback_checkpoint`, `snapback_begin_run`, and `snapback_end_run` are not read-only. Every tool uses `openWorldHint: false`.
+
+Run discipline and `undo_run`:
+
+- Call `snapback_begin_run` before starting file edits for each task and `snapback_end_run` right after that task finishes — not once per connection. Keep the `run_id`; if it is lost after a new chat or context compaction, recover it with `snapback_runs` (actor, time, task, touched files).
+- `undo_run` reverts **all** file changes from the run's baseline snapshot to its final snapshot, including manual user edits made in that time window, not only AI edits.
+- Before calling `snapback_restore`, show the list of files that will be restored or deleted (from `snapback_runs` or `snapback_diff`) and ask the user to confirm.
+
+Per-connection auto-run (optional, off by default):
+
+- Set `SNAPBACK_MCP_AUTO_RUN=1` (`true`, `yes`, `on` also accepted) so `snapback mcp` opens a run on `initialize` (actor `mcp:<client>`, summary `Sesi MCP otomatis (<client>)`) and closes it when the connection ends/EOF. Every change during the connection, including manual edits, belongs to that run.
+- If the MCP process is killed hard so the run never closes, the next auto-run startup for the same project closes stale unclosed auto-runs marked `Sesi MCP otomatis` before opening a new one. Manual runs are left untouched.
+- Because auto-run wraps the whole connection, do not combine it with per-task `begin_run`/`end_run` on the same client; pick one. It is off by default so agents use a run per task.
 
 `scope` shapes:
 

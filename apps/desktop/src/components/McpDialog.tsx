@@ -100,6 +100,7 @@ export function McpDialog({ onClose }: { onClose: () => void }) {
     <Modal title={t.mcpTitle} onClose={onClose} bodyClassName="px-5 pb-4 pt-3">
       <div className="flex flex-col gap-3">
         <p className="m-0 text-muted">{t.mcpSub}</p>
+        <p className="m-0 text-xs leading-relaxed text-muted">{t.mcpInfo}</p>
 
         {note && (
           <p
