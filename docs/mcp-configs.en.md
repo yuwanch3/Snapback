@@ -422,7 +422,7 @@ Run discipline and `undo_run`:
 Per-connection auto-run (optional, off by default):
 
 - Set `SNAPBACK_MCP_AUTO_RUN=1` (`true`, `yes`, `on` also accepted) so `snapback mcp` opens a run on `initialize` (actor `mcp:<client>`, summary `Sesi MCP otomatis (<client>)`) and closes it when the connection ends/EOF. Every change during the connection, including manual edits, belongs to that run.
-- If the MCP process is killed hard so the run never closes, the next auto-run startup for the same project closes stale unclosed auto-runs marked `Sesi MCP otomatis` before opening a new one. Manual runs are left untouched.
+- Each auto-run holds a per-run lock file under `<data_dir>/run/auto-runs/`. If an MCP process is killed hard so its run never closes, the next auto-run startup for the same project only closes stale auto-runs whose owner is dead (the OS released its lock) before opening a new one. Auto-runs owned by another live MCP process and manual runs are left untouched.
 - Because auto-run wraps the whole connection, do not combine it with per-task `begin_run`/`end_run` on the same client; pick one. It is off by default so agents use a run per task.
 
 `scope` shapes:

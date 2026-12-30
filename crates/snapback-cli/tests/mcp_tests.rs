@@ -978,6 +978,94 @@ fn mcp_auto_run_is_opt_in_and_reaps_stale_auto_runs() {
     env.stop_daemon();
 }
 
+#[test]
+fn mcp_auto_run_keeps_runs_from_other_live_connections_active() {
+    let env = TestEnv::new();
+    env.write("main.rs", "fn main() {}\n");
+    let auto_env = [
+        ("SNAPBACK_MCP_AUTO_ACTIVATE", "0"),
+        ("SNAPBACK_MCP_AUTO_RUN", "1"),
+    ];
+
+    let mut first = env.spawn_mcp_with_env(&auto_env);
+    first.initialize();
+    let runs = env.try_cli_json(&["runs", "--json"]).expect("runs json");
+    let first_id = runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["active"] == true && r["actor"] == "mcp:snapback-test")
+        .expect("auto-run pertama aktif")
+        ["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Second live connection on the same project must not reap the first
+    // connection's auto-run.
+    let mut second = env.spawn_mcp_with_env(&auto_env);
+    second.initialize();
+    let runs = env.try_cli_json(&["runs", "--json"]).expect("runs json");
+    let first_after = runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == first_id.as_str())
+        .expect("auto-run pertama masih ada");
+    assert_eq!(
+        first_after["active"], true,
+        "run koneksi MCP pertama harus tetap aktif saat koneksi kedua dimulai"
+    );
+    let active_auto: Vec<&Value> = runs
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            r["active"] == true
+                && r["task_summary"]
+                    .as_str()
+                    .map(|s| s.starts_with("Sesi MCP otomatis"))
+                    .unwrap_or(false)
+        })
+        .collect();
+    assert_eq!(
+        active_auto.len(),
+        2,
+        "dua koneksi hidup harus punya dua auto-run aktif: {active_auto:?}"
+    );
+    let second_id = active_auto
+        .iter()
+        .find(|r| r["id"] != first_id.as_str())
+        .expect("auto-run koneksi kedua")
+        ["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(second_id, first_id);
+
+    // Closing the second connection must close only its own auto-run.
+    second.close();
+    let runs = env.try_cli_json(&["runs", "--json"]).expect("runs json");
+    let runs = runs.as_array().unwrap();
+    assert_eq!(
+        runs.iter()
+            .find(|r| r["id"] == first_id.as_str())
+            .unwrap()["active"],
+        true,
+        "menutup koneksi kedua tidak boleh menutup auto-run koneksi pertama"
+    );
+    assert_eq!(
+        runs.iter()
+            .find(|r| r["id"] == second_id.as_str())
+            .unwrap()["active"],
+        false,
+        "auto-run koneksi kedua harus ditutup saat EOF"
+    );
+
+    first.close();
+    env.stop_daemon();
+}
+
 #[cfg(unix)]
 #[test]
 fn mcp_server_keeps_stdout_clean_when_daemon_logs() {

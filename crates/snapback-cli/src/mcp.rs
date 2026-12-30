@@ -12,6 +12,8 @@ use snapback_protocol::{
     DaemonRequest, DaemonResponse, FileChangeKind, ProjectInfo, RestoreResult, RestoreScope,
     RunInfo, Snapshot, SnapshotDiff,
 };
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -62,10 +64,61 @@ impl RpcError {
     }
 }
 
+struct AutoRunLease {
+    run_id: String,
+    lock_path: PathBuf,
+    file: Option<File>,
+}
+
+impl AutoRunLease {
+    fn acquire(run_id: String) -> std::io::Result<Self> {
+        let dir = auto_run_lock_dir();
+        fs::create_dir_all(&dir)?;
+        let lock_path = dir.join(format!("{run_id}.lock"));
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = file.set_len(0);
+                let _ = writeln!(file, "pid={}", std::process::id());
+                let _ = file.flush();
+                Ok(Self {
+                    run_id,
+                    lock_path,
+                    file: Some(file),
+                })
+            }
+            Err(TryLockError::WouldBlock) => Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "auto-run lock sudah dipegang proses lain",
+            )),
+            Err(TryLockError::Error(err)) => Err(err),
+        }
+    }
+}
+
+impl Drop for AutoRunLease {
+    fn drop(&mut self) {
+        // Close the handle first so Windows can remove the lock file.
+        self.file.take();
+        let _ = fs::remove_file(&self.lock_path);
+    }
+}
+
+enum AutoRunOwnerState {
+    Alive,
+    Dead,
+    Unknown,
+}
+
 struct McpServer {
     client_name: String,
     protocol_version: String,
-    auto_run_id: Option<String>,
+    auto_run: Option<AutoRunLease>,
 }
 
 impl McpServer {
@@ -73,7 +126,7 @@ impl McpServer {
         Self {
             client_name: String::new(),
             protocol_version: LATEST_PROTOCOL_VERSION.to_string(),
-            auto_run_id: None,
+            auto_run: None,
         }
     }
 
@@ -82,9 +135,10 @@ impl McpServer {
     }
 
     fn finish_auto_run(&mut self) {
-        let Some(run_id) = self.auto_run_id.take() else {
+        let Some(lease) = self.auto_run.take() else {
             return;
         };
+        let run_id = lease.run_id.clone();
         match daemon_call(DaemonRequest::EndRun {
             run_id: run_id.clone(),
         }) {
@@ -101,6 +155,7 @@ impl McpServer {
                 tracing::warn!(%run_id, message = %err.message, "gagal menutup auto-run MCP");
             }
         }
+        drop(lease);
     }
 
     /// Process one NDJSON line. Returns the response line (if any).
@@ -182,13 +237,14 @@ impl McpServer {
         };
         tracing::info!(client = %self.client_name, protocol = %self.protocol_version, "MCP initialize");
 
-        if self.auto_run_id.is_none() {
-            self.auto_run_id = start_auto_run(&self.client_name);
+        if self.auto_run.is_none() {
+            self.auto_run = start_auto_run(&self.client_name);
         }
         let mut instructions = String::from(
             "Snapback adalah mesin waktu lokal untuk proyek kode. Saat MCP terhubung, Snapback otomatis menjalankan daemon di latar dan memantau proyek (kecuali dinonaktifkan lewat SNAPBACK_MCP_AUTO_ACTIVATE=0).\n\nDisiplin run (penting): panggil snapback_begin_run sebelum mulai mengubah file untuk SETIAP tugas, dan snapback_end_run segera setelah tugas itu selesai — bukan sekali per koneksi. Satu run untuk satu tugas agar undo_run tetap selektif. Simpan run_id; jika hilang setelah chat baru atau konteks penuh, panggil snapback_runs untuk menemukan sesi lewat actor, waktu, dan tugas.\n\nundo_run membatalkan SEMUA perubahan file sejak snapshot awal run sampai akhir run, termasuk editan manual user yang terjadi di rentang waktu itu — bukan hanya perubahan AI. Sebelum memanggil snapback_restore, tampilkan daftar file yang akan dipulihkan/dihapus (lihat snapback_runs atau snapback_diff) dan minta konfirmasi user. Gunakan snapback_diff untuk melihat isi perubahan sebuah snapshot, snapback_status untuk memeriksa apakah proyek terdaftar/di-watch, branch Git, dan run aktif. Tool baca (snapback_list, snapback_runs, snapback_diff, snapback_status) bersifat read-only dan tidak mendaftarkan atau memantau proyek; snapback_restore bersifat destruktif dan wajib dikonfirmasi.\n\nSaat restore berhasil, konteks file di disk berubah: hasil tool berisi daftar file yang berubah dan pesan untuk disinkronkan ke konteks AI.",
         );
-        if let Some(run_id) = &self.auto_run_id {
+        if let Some(lease) = &self.auto_run {
+            let run_id = &lease.run_id;
             instructions.push_str(&format!(
                 "\n\nAuto-run MCP AKTIF untuk koneksi ini (run_id={run_id}; diaktifkan lewat SNAPBACK_MCP_AUTO_RUN). Run ini sudah mencakup seluruh perubahan selama koneksi, termasuk editan manual, dan ditutup otomatis saat koneksi berakhir. Jangan memanggil snapback_begin_run/snapback_end_run untuk tugas biasa saat auto-run aktif; auto-run cocok untuk client yang membuka satu proses MCP per sesi."
             ));
@@ -993,9 +1049,44 @@ fn is_auto_run(run: &RunInfo) -> bool {
         .unwrap_or(false)
 }
 
+fn auto_run_lock_dir() -> PathBuf {
+    snapback_core::resolve_data_dir()
+        .join("run")
+        .join("auto-runs")
+}
+
+fn auto_run_owner_state(run_id: &str) -> AutoRunOwnerState {
+    let lock_path = auto_run_lock_dir().join(format!("{run_id}.lock"));
+    let file = match OpenOptions::new().read(true).write(true).open(&lock_path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return AutoRunOwnerState::Dead;
+        }
+        Err(err) => {
+            tracing::debug!(run_id, path = %lock_path.display(), %err, "gagal membuka lock auto-run");
+            return AutoRunOwnerState::Unknown;
+        }
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            // The owner is gone and its OS lock was released. Close the handle
+            // before removing the leftover file (required on Windows).
+            drop(file);
+            let _ = fs::remove_file(&lock_path);
+            AutoRunOwnerState::Dead
+        }
+        Err(TryLockError::WouldBlock) => AutoRunOwnerState::Alive,
+        Err(TryLockError::Error(err)) => {
+            tracing::debug!(run_id, path = %lock_path.display(), %err, "gagal memeriksa lock auto-run");
+            AutoRunOwnerState::Unknown
+        }
+    }
+}
+
 /// Close auto-runs left active by a previous MCP process that was killed
 /// before it could call EndRun. Only runs tagged with the auto-run marker are
-/// touched; manual runs are left alone.
+/// touched, manual runs are left alone, and runs whose owner still holds its
+/// per-run lock (another live MCP connection) are preserved.
 fn reap_stale_auto_runs(project: &Path) {
     let runs: Vec<RunInfo> = match daemon_call(DaemonRequest::ListRuns {
         root_path: project.to_path_buf(),
@@ -1014,6 +1105,23 @@ fn reap_stale_auto_runs(project: &Path) {
         }
     };
     for run in runs.into_iter().filter(|run| run.active && is_auto_run(run)) {
+        match auto_run_owner_state(&run.id) {
+            AutoRunOwnerState::Alive => {
+                tracing::debug!(
+                    run_id = %run.id,
+                    "auto-run MCP dimiliki proses lain yang masih hidup; tidak ditutup"
+                );
+                continue;
+            }
+            AutoRunOwnerState::Unknown => {
+                tracing::debug!(
+                    run_id = %run.id,
+                    "status pemilik auto-run tidak diketahui; tidak ditutup"
+                );
+                continue;
+            }
+            AutoRunOwnerState::Dead => {}
+        }
         match daemon_call(DaemonRequest::EndRun {
             run_id: run.id.clone(),
         }) {
@@ -1038,7 +1146,7 @@ fn reap_stale_auto_runs(project: &Path) {
 /// Opt-in (`SNAPBACK_MCP_AUTO_RUN=1`): wrap the whole MCP connection in one
 /// run so each client session can be undone as a unit, even if the agent
 /// never calls snapback_begin_run. Default is off.
-fn start_auto_run(client_name: &str) -> Option<String> {
+fn start_auto_run(client_name: &str) -> Option<AutoRunLease> {
     if !auto_run_enabled() {
         return None;
     }
@@ -1070,10 +1178,19 @@ fn start_auto_run(client_name: &str) -> Option<String> {
         task_summary: Some(task_summary),
     }) {
         Ok(DaemonResponse::Ok { data }) => match serde_json::from_value::<RunInfo>(data) {
-            Ok(run) => {
-                tracing::info!(run_id = %run.id, path = %canonical.display(), "auto-run MCP dimulai");
-                Some(run.id)
-            }
+            Ok(run) => match AutoRunLease::acquire(run.id.clone()) {
+                Ok(lease) => {
+                    tracing::info!(run_id = %run.id, path = %canonical.display(), "auto-run MCP dimulai");
+                    Some(lease)
+                }
+                Err(err) => {
+                    tracing::warn!(run_id = %run.id, %err, "gagal mengunci auto-run MCP");
+                    let _ = daemon_call(DaemonRequest::EndRun {
+                        run_id: run.id,
+                    });
+                    None
+                }
+            },
             Err(err) => {
                 tracing::warn!(%err, "respons BeginRun auto-run tidak dikenali");
                 None

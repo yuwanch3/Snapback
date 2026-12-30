@@ -353,7 +353,7 @@ Command Tauri yang dipakai frontend (`apps/desktop/src/api.ts` → `src-tauri/sr
 ## Pengujian
 
 ```bash
-cargo test --workspace       # 90 test (40 unit CLI + 2 integrasi daemon --stop + 8 integrasi MCP + 3 unit protocol + 12 unit core + 24 integrasi core + 1 integrasi shutdown daemon)
+cargo test --workspace       # 91 test (40 unit CLI + 2 integrasi daemon --stop + 9 integrasi MCP + 3 unit protocol + 12 unit core + 24 integrasi core + 1 integrasi shutdown daemon)
 cd apps/desktop && npm run build
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e-cli.ps1   # E2E CLI + daemon (Windows)
 ```
@@ -364,7 +364,7 @@ Hasil verifikasi terakhir di mesin pengembangan (Windows, target `x86_64-pc-wind
 
 | Pemeriksaan | Hasil |
 |---|---|
-| `cargo test --workspace` | 90 lulus, 0 gagal (v0.6.2): 40 unit CLI + 2 integrasi daemon `--stop` + 8 integrasi MCP + 3 unit protocol + 12 unit core + 24 integrasi core + 1 integrasi shutdown daemon |
+| `cargo test --workspace` | 91 lulus, 0 gagal (v0.6.2): 40 unit CLI + 2 integrasi daemon `--stop` + 9 integrasi MCP + 3 unit protocol + 12 unit core + 24 integrasi core + 1 integrasi shutdown daemon |
 | `scripts\e2e-cli.ps1` | 230/230 lulus (branch Git, sampah/purge, hapus proyek, 19 klien MCP, folder tersembunyi + refresh watcher) |
 | `npm run build` di `apps/desktop` | lulus (`tsc --noEmit` bersih + `vite build`, v0.6.2) |
 | `cargo check` shell Tauri (`apps/desktop/src-tauri`, toolchain GNU) | lulus (v0.6.2, `Cargo.lock` ikut diperbarui) |
@@ -381,7 +381,7 @@ Hasil verifikasi terakhir di mesin pengembangan (Windows, target `x86_64-pc-wind
 - Ringkasan bahasa manusia bersifat heuristik deterministik berbasis pola path — bukan pemahaman semantik kode.
 - `UndoRun` mengandalkan `snap_before`/`snap_after` yang direkam Snapback; perubahan yang terjadi di luar jendela run tidak bisa diatribusikan ke subagent.
 - Helper `mcp-config` menulis ke lokasi config standar per client; untuk client di luar daftar, salin contoh di `docs/mcp-configs.md`.
-- Aplikasi desktop Tauri memerlukan toolchain WebView2 (Windows) / WebKitGTK (Linux) untuk dibangun; lihat bagian *Aplikasi desktop*. Sudah diverifikasi di mesin ini untuk v0.6.2: `cargo test --workspace` 90/90 lulus, `scripts\e2e-cli.ps1` 230/230 lulus, `npm run build` lulus, `cargo check` shell Tauri (`apps/desktop/src-tauri`) lulus, dan uji lokal kemasan npm (`npm/build.mjs` + wrapper) lulus. Uji PTY menu dukungan CLI lulus pada v0.6.0 (ID/EN, layar kecil, browser gagal, `Esc` kembali). Harness UI khusus dialog v0.5.0 (mock Tauri + Chrome CDP) lulus 463 check dengan 24 screenshot yang ditinjau (tidak dijalankan ulang untuk v0.6.2). Bundel installer NSIS lokal (`Snapback_0.3.0_x64-setup.exe`) belum dibuat ulang untuk v0.6.2; installer rilis dibangun oleh workflow rilis. Pemasangan npm di Linux/macOS dan publikasi paket ke npm belum dijalankan di mesin ini (dipublikasikan lewat workflow `npm.yml` setelah Trusted Publishing diatur pemilik akun). Installer rilis ditandatangani hanya bila secret signing diisi; tanpa itu Windows SmartScreen dapat menampilkan peringatan *Unknown publisher* (installer berstatus `NotSigned`), macOS Gatekeeper dapat memblokir aplikasi, sedangkan Linux tidak memerlukan tanda tangan OS (lihat [`docs/release-signing.md`](docs/release-signing.md)). Library Tauri memakai `crate-type = ["staticlib", "rlib"]` (tanpa `cdylib`) agar bisa ditautkan dengan GNU ld di Windows.
+- Aplikasi desktop Tauri memerlukan toolchain WebView2 (Windows) / WebKitGTK (Linux) untuk dibangun; lihat bagian *Aplikasi desktop*. Sudah diverifikasi di mesin ini untuk v0.6.2: `cargo test --workspace` 91/91 lulus, `scripts\e2e-cli.ps1` 230/230 lulus, `npm run build` lulus, `cargo check` shell Tauri (`apps/desktop/src-tauri`) lulus, dan uji lokal kemasan npm (`npm/build.mjs` + wrapper) lulus. Uji PTY menu dukungan CLI lulus pada v0.6.0 (ID/EN, layar kecil, browser gagal, `Esc` kembali). Harness UI khusus dialog v0.5.0 (mock Tauri + Chrome CDP) lulus 463 check dengan 24 screenshot yang ditinjau (tidak dijalankan ulang untuk v0.6.2). Bundel installer NSIS lokal (`Snapback_0.3.0_x64-setup.exe`) belum dibuat ulang untuk v0.6.2; installer rilis dibangun oleh workflow rilis. Pemasangan npm di Linux/macOS dan publikasi paket ke npm belum dijalankan di mesin ini (dipublikasikan lewat workflow `npm.yml` setelah Trusted Publishing diatur pemilik akun). Installer rilis ditandatangani hanya bila secret signing diisi; tanpa itu Windows SmartScreen dapat menampilkan peringatan *Unknown publisher* (installer berstatus `NotSigned`), macOS Gatekeeper dapat memblokir aplikasi, sedangkan Linux tidak memerlukan tanda tangan OS (lihat [`docs/release-signing.md`](docs/release-signing.md)). Library Tauri memakai `crate-type = ["staticlib", "rlib"]` (tanpa `cdylib`) agar bisa ditautkan dengan GNU ld di Windows.
 - `session-snapback.json` di root hanyalah arsip export session OpenCode dan tidak dibaca oleh Snapback.
 
 ## Lisensi

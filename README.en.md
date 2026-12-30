@@ -353,7 +353,7 @@ Tauri commands used by the frontend (`apps/desktop/src/api.ts` → `src-tauri/sr
 ## Testing
 
 ```bash
-cargo test --workspace       # 90 tests (40 CLI unit + 2 daemon --stop integration + 8 MCP integration + 3 protocol unit + 12 core unit + 24 core integration + 1 daemon shutdown integration)
+cargo test --workspace       # 91 tests (40 CLI unit + 2 daemon --stop integration + 9 MCP integration + 3 protocol unit + 12 core unit + 24 core integration + 1 daemon shutdown integration)
 cd apps/desktop && npm run build
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e-cli.ps1   # CLI + daemon E2E (Windows)
 ```
@@ -364,7 +364,7 @@ Latest verification results on the development machine (Windows, target `x86_64-
 
 | Check | Result |
 |---|---|
-| `cargo test --workspace` | 90 passed, 0 failed (v0.6.2): 40 CLI unit + 2 daemon `--stop` integration + 8 MCP integration + 3 protocol unit + 12 core unit + 24 core integration + 1 daemon shutdown integration |
+| `cargo test --workspace` | 91 passed, 0 failed (v0.6.2): 40 CLI unit + 2 daemon `--stop` integration + 9 MCP integration + 3 protocol unit + 12 core unit + 24 core integration + 1 daemon shutdown integration |
 | `scripts\e2e-cli.ps1` | 230/230 passed (Git branches, trash/purge, project removal, 19 MCP clients, hidden folders + watcher refresh) |
 | `npm run build` in `apps/desktop` | passed (`tsc --noEmit` clean + `vite build`, v0.6.2) |
 | `cargo check` Tauri shell (`apps/desktop/src-tauri`, GNU toolchain) | passed (v0.6.2, `Cargo.lock` updated as well) |
@@ -381,7 +381,7 @@ Latest verification results on the development machine (Windows, target `x86_64-
 - Plain-language summaries are deterministic path-pattern heuristics — not semantic code understanding.
 - `UndoRun` relies on the `snap_before`/`snap_after` recorded by Snapback; changes made outside the run window cannot be attributed to a subagent.
 - The `mcp-config` helper writes to each client's standard config location; for clients outside the list, copy the examples in `docs/mcp-configs.en.md`.
-- The Tauri desktop app requires WebView2 (Windows) / WebKitGTK (Linux) tooling to build; see *Desktop app*. Verified on this machine for v0.6.2: `cargo test --workspace` 90/90 passed, `scripts\e2e-cli.ps1` 230/230 passed, `npm run build` passed, `cargo check` for the Tauri shell (`apps/desktop/src-tauri`) passed, and a local npm packaging smoke test (`npm/build.mjs` + wrapper) passed. The PTY test of the CLI support menu passed on v0.6.0 (ID/EN, compact sizes, browser failure, `Esc` back). The dialog-specific v0.5.0 UI harness (Tauri mock + Chrome CDP) passed 463 checks with 24 screenshots reviewed (not re-run for v0.6.2). The local NSIS installer bundle (`Snapback_0.3.0_x64-setup.exe`) has not been rebuilt for v0.6.2; the release installer is built by the release workflow. npm installation on Linux/macOS and publishing to npm have not been run on this machine (published through the `npm.yml` workflow after the account owner sets up Trusted Publishing). Release installers are signed only when signing secrets are configured; without them, Windows SmartScreen may show an *Unknown publisher* warning (installer status `NotSigned`), macOS Gatekeeper may block the app, while Linux needs no OS signing (see [`docs/release-signing.en.md`](docs/release-signing.en.md)). The Tauri library uses `crate-type = ["staticlib", "rlib"]` (no `cdylib`) so it can link with GNU ld on Windows.
+- The Tauri desktop app requires WebView2 (Windows) / WebKitGTK (Linux) tooling to build; see *Desktop app*. Verified on this machine for v0.6.2: `cargo test --workspace` 91/91 passed, `scripts\e2e-cli.ps1` 230/230 passed, `npm run build` passed, `cargo check` for the Tauri shell (`apps/desktop/src-tauri`) passed, and a local npm packaging smoke test (`npm/build.mjs` + wrapper) passed. The PTY test of the CLI support menu passed on v0.6.0 (ID/EN, compact sizes, browser failure, `Esc` back). The dialog-specific v0.5.0 UI harness (Tauri mock + Chrome CDP) passed 463 checks with 24 screenshots reviewed (not re-run for v0.6.2). The local NSIS installer bundle (`Snapback_0.3.0_x64-setup.exe`) has not been rebuilt for v0.6.2; the release installer is built by the release workflow. npm installation on Linux/macOS and publishing to npm have not been run on this machine (published through the `npm.yml` workflow after the account owner sets up Trusted Publishing). Release installers are signed only when signing secrets are configured; without them, Windows SmartScreen may show an *Unknown publisher* warning (installer status `NotSigned`), macOS Gatekeeper may block the app, while Linux needs no OS signing (see [`docs/release-signing.en.md`](docs/release-signing.en.md)). The Tauri library uses `crate-type = ["staticlib", "rlib"]` (no `cdylib`) so it can link with GNU ld on Windows.
 - `session-snapback.json` at the root is only an OpenCode session export archive and is not read by Snapback.
 
 ## License
