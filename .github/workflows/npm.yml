@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag rilis, mis. v0.6.2"
+        description: "Tag rilis, mis. v0.6.3"
         required: true
 
 permissions:

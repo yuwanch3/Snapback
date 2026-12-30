@@ -233,14 +233,14 @@ pub struct WatchOutcome {
 /// Watch from the menu. When the project has no snapshots yet, immediately
 /// create a "Titik awal" checkpoint so the state before the first change can
 /// be restored.
-pub fn watch_from_menu(root: &Path) -> Result<WatchOutcome, String> {
+pub fn watch_from_menu(root: &Path, initial_label: &str) -> Result<WatchOutcome, String> {
     let project = watch_project(root)?;
     let mut initial_checkpoint = false;
     if project.snapshot_count == 0 {
         let _: Snapshot = call_ok(DaemonRequest::CreateCheckpoint {
             root_path: root.to_path_buf(),
             source: "manual".to_string(),
-            label: Some("Titik awal".to_string()),
+            label: Some(initial_label.to_string()),
             run_id: None,
         })?;
         initial_checkpoint = true;

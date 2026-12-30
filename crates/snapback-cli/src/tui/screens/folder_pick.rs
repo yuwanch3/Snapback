@@ -254,13 +254,13 @@ impl Screen for FolderPickScreen {
         ));
         lines.push(Line::default());
         if let Some(err) = &self.load_error {
-            for part in super::common::wrap_text(err, w.saturating_sub(2)) {
+            for part in super::common::error_parts(lang, err, w.saturating_sub(2)) {
                 lines.push(line_of(format!("  {part}"), theme.danger()));
             }
         }
         let mut bottom: Vec<Line<'static>> = Vec::new();
         if let Some(err) = &self.error {
-            for part in super::common::wrap_text(err, w.saturating_sub(2)) {
+            for part in super::common::error_parts(lang, err, w.saturating_sub(2)) {
                 bottom.push(line_of(format!("  {part}"), theme.danger()));
             }
         }

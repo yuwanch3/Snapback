@@ -1,5 +1,6 @@
 //! Shared rendering and navigation helpers for menu screens.
 
+use crate::tui::i18n::Lang;
 use crate::tui::theme::Theme;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::buffer::Buffer;
@@ -170,6 +171,33 @@ pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
         out.push(String::new());
     }
     out
+}
+
+/// Translate internal action error prefixes for display in the menu language.
+pub fn localize_error(lang: Lang, err: &str) -> String {
+    match lang {
+        Lang::Id => err.to_string(),
+        Lang::En => {
+            if let Some(rest) = err.strip_prefix("gagal menghubungi snapbackd: ") {
+                format!("failed to contact snapbackd: {rest}")
+            } else if let Some(rest) = err.strip_prefix("gagal membaca respons daemon: ") {
+                format!("failed to read daemon response: {rest}")
+            } else if err == "konflik terdeteksi" {
+                "conflict detected".to_string()
+            } else if err == "agent sepertinya masih menulis" {
+                "an agent appears to still be writing".to_string()
+            } else if err == "respons tidak terduga dari daemon" {
+                "unexpected response from daemon".to_string()
+            } else {
+                err.to_string()
+            }
+        }
+    }
+}
+
+/// Localize and wrap an error message for rendering.
+pub fn error_parts(lang: Lang, err: &str, width: usize) -> Vec<String> {
+    wrap_text(&localize_error(lang, err), width)
 }
 
 /// Apply a text-editing key to a character buffer. Returns true when the key

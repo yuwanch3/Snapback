@@ -176,7 +176,11 @@ impl TextInputScreen {
                 Some(out)
             }
             TextInputKind::NewBranch { root, .. } => {
-                let name = if trimmed.is_empty() { "<nama>" } else { trimmed };
+                let placeholder = match ctx.lang {
+                    Lang::Id => "<nama>",
+                    Lang::En => "<name>",
+                };
+                let name = if trimmed.is_empty() { placeholder } else { trimmed };
                 let mut out = format!("snapback branch create {} --switch", quote_arg(name));
                 out.push_str(&ctx.path_flag(root));
                 Some(out)
@@ -470,7 +474,7 @@ impl Screen for TextInputScreen {
         }
         if let Some(err) = &self.error {
             lines.push(Line::default());
-            for part in super::common::wrap_text(err, area.width.saturating_sub(4) as usize) {
+            for part in super::common::error_parts(_ctx.lang, err, area.width.saturating_sub(4) as usize) {
                 lines.push(line_of(format!("  {part}"), _ctx.theme.danger()));
             }
         }

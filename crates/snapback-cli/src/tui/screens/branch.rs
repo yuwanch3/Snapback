@@ -181,7 +181,7 @@ impl Screen for BranchScreen {
         match &self.status {
             None => {
                 if let Some(err) = &self.error {
-                    for part in wrap_text(err, w.saturating_sub(2)) {
+                    for part in super::common::error_parts(lang, err, w.saturating_sub(2)) {
                         lines.push(line_of(format!("  {part}"), theme.danger()));
                     }
                 } else {
@@ -254,7 +254,7 @@ impl Screen for BranchScreen {
                     lines.push(Line::default());
                 }
                 if let Some(err) = &self.error {
-                    for part in wrap_text(err, w.saturating_sub(2)) {
+                    for part in super::common::error_parts(lang, err, w.saturating_sub(2)) {
                         lines.push(line_of(format!("  {part}"), theme.danger()));
                     }
                     lines.push(Line::default());

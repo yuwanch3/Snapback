@@ -147,8 +147,9 @@ impl HomeScreen {
         let root = self.root_for(&app.ctx());
         let screen_id = self.id;
         let lang = app.lang;
+        let initial_label = tr(lang, "Titik awal", "Initial point").to_string();
         app.spawn_task(
-            move || actions::watch_from_menu(&root),
+            move || actions::watch_from_menu(&root, &initial_label),
             move |app, result: Result<actions::WatchOutcome, String>| {
                 let initial = match &result {
                     Ok(outcome) => outcome.initial_checkpoint,
@@ -173,7 +174,7 @@ impl HomeScreen {
                         vec![tr(
                             lang,
                             "Checkpoint \"Titik awal\" dibuat supaya kondisi sebelum perubahan pertama bisa dikembalikan.",
-                            "A \"Titik awal\" checkpoint was created so the state before the first change can be restored.",
+                            "An \"Initial point\" checkpoint was created so the state before the first change can be restored.",
                         )
                         .to_string()],
                         Tone::Success,
@@ -412,7 +413,7 @@ impl Screen for HomeScreen {
             }
         }
         if let Some(err) = &self.error {
-            for part in super::common::wrap_text(err, area.width.saturating_sub(4) as usize) {
+            for part in super::common::error_parts(lang, err, area.width.saturating_sub(4) as usize) {
                 lines.push(line_of(format!("  {part}"), theme.danger()));
             }
         }

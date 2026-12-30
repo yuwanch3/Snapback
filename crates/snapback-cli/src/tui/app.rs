@@ -322,9 +322,15 @@ impl App {
                 match result {
                     Ok(value) => apply(app, value),
                     Err(_) => {
+                        let lang = app.lang;
                         app.push_modal_notice(
-                            "Kesalahan internal".to_string(),
-                            vec!["Terjadi kesalahan saat memproses tugas latar.".to_string()],
+                            super::i18n::tr(lang, "Kesalahan internal", "Internal error").to_string(),
+                            vec![super::i18n::tr(
+                                lang,
+                                "Terjadi kesalahan saat memproses tugas latar.",
+                                "Something went wrong while processing a background task.",
+                            )
+                            .to_string()],
                             Tone::Error,
                         );
                     }
@@ -508,8 +514,9 @@ impl App {
         error: Option<String>,
     ) {
         self.last_refresh = Instant::now();
+        let lang = self.lang;
         if let Some(screen) = self.screen_mut::<RunPromptScreen>(spec.screen_id) {
-            screen.finish_external(exit_code, error);
+            screen.finish_external(exit_code, error, lang);
         }
     }
 
@@ -627,7 +634,7 @@ impl App {
 
     pub fn open_run_prompt(&mut self, prefill: Option<String>) {
         let id = self.new_id();
-        self.deferred_push(Box::new(RunPromptScreen::new(id, prefill)));
+        self.deferred_push(Box::new(RunPromptScreen::new(id, prefill, self.lang)));
     }
 
     pub fn open_command_list(&mut self, return_to_prompt: bool) {

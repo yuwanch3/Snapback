@@ -154,6 +154,7 @@ impl Screen for FileSelectScreen {
             }
         }
         if let Some(err) = &self.error {
+            let err = super::common::localize_error(lang, err);
             lines.push(line_of(format!("  {err}"), theme.danger()));
         }
         draw_lines(buf, area, lines);

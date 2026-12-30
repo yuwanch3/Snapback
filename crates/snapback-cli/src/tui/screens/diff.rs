@@ -203,7 +203,7 @@ impl Screen for DiffScreen {
         let width = area.width as usize;
         let mut lines: Vec<Line<'static>> = Vec::new();
         if let Some(err) = &self.error {
-            for part in super::common::wrap_text(err, width.saturating_sub(2)) {
+            for part in super::common::error_parts(ctx.lang, err, width.saturating_sub(2)) {
                 lines.push(line_of(format!("  {part}"), ctx.theme.danger()));
             }
         } else if self.diff.is_none() {

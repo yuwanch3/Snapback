@@ -176,7 +176,7 @@ impl Screen for SettingsScreen {
         ));
         if self.daemon_error.is_some() || self.daemon.is_none() {
             if let Some(err) = &self.daemon_error {
-                for part in super::common::wrap_text(err, w.saturating_sub(2)) {
+                for part in super::common::error_parts(lang, err, w.saturating_sub(2)) {
                     bottom.push(line_of(format!("  {part}"), theme.danger()));
                 }
             } else {

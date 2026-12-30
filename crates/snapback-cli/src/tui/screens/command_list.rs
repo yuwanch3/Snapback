@@ -299,6 +299,25 @@ impl Screen for CommandListScreen {
             .saturating_sub(top.len() + bottom.len())
             .max(1);
 
+        fn entry_row_parts(command: &str, desc: &str, width: usize) -> (String, String, String) {
+            let inner = width.saturating_sub(2);
+            if inner <= 4 {
+                return (
+                    String::new(),
+                    String::new(),
+                    fit(&format!("{command} - {desc}"), inner),
+                );
+            }
+            let sep = " - ";
+            let cmd_w = COMMAND_WIDTH
+                .min(inner.saturating_sub(sep.len() + 8))
+                .max(1);
+            let cmd_cell = format!("{:<width$}", fit(command, cmd_w), width = cmd_w);
+            let desc_avail = inner.saturating_sub(cmd_w + sep.len()).max(1);
+            let desc = fit(desc, desc_avail);
+            (cmd_cell, sep.to_string(), desc)
+        }
+
         let mut rows: Vec<Row> = Vec::new();
         let mut last_category: Option<usize> = None;
         let mut sel_row = 0usize;
@@ -343,27 +362,24 @@ impl Screen for CommandListScreen {
                         let (_, _, entry) = filtered[*flat];
                         let desc = tr(lang, entry.id, entry.en);
                         let selected = *flat == self.sel;
-                        let cmd_cell = format!(
-                            "{:<width$}",
-                            fit(entry.command, COMMAND_WIDTH.min(w.saturating_sub(2))),
-                            width = COMMAND_WIDTH
-                        );
-                        if selected {
-                            let text = fit(
-                                &format!("> {cmd_cell}{desc}"),
-                                w,
-                            );
+                        let (cmd_cell, sep, desc_fit) = entry_row_parts(entry.command, desc, w);
+                        if cmd_cell.is_empty() {
+                            let text = format!("> {desc_fit}");
+                            if selected {
+                                lines.push(selected_row(&text, area.width, theme));
+                            } else {
+                                lines.push(line_of(format!("  {desc_fit}"), Style::default()));
+                            }
+                        } else if selected {
+                            let text = fit(&format!("> {cmd_cell}{sep}{desc_fit}"), w);
                             lines.push(selected_row(&text, area.width, theme));
                         } else {
-                            let mut line = Line::from(vec![
+                            lines.push(Line::from(vec![
                                 ratatui::text::Span::raw("  "),
                                 ratatui::text::Span::styled(cmd_cell, Style::default()),
-                                ratatui::text::Span::styled(desc.to_string(), theme.secondary()),
-                            ]);
-                            if w <= 2 {
-                                line = line_of(fit(&format!("  {}", entry.command), w), Style::default());
-                            }
-                            lines.push(line);
+                                ratatui::text::Span::styled(sep, theme.secondary()),
+                                ratatui::text::Span::styled(desc_fit, theme.secondary()),
+                            ]));
                         }
                     }
                 }

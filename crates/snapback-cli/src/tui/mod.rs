@@ -58,6 +58,7 @@ impl Drop for TerminalGuard {
 fn run_suspended(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     spec: &screens::run_prompt::SuspendSpec,
+    lang: i18n::Lang,
 ) -> (Option<i32>, Option<String>) {
     // Leave the alternate screen and cooked mode so interactive programs work.
     restore_terminal();
@@ -82,13 +83,23 @@ fn run_suspended(
     };
     let (code, error) = match result {
         Ok(status) => (status.code(), None),
-        Err(err) => (None, Some(format!("gagal menjalankan perintah: {err}"))),
+        Err(err) => (
+            None,
+            Some(i18n::trs(
+                lang,
+                format!("gagal menjalankan perintah: {err}"),
+                format!("failed to run command: {err}"),
+            )),
+        ),
     };
     if let Some(err) = &error {
         println!("{err}");
     }
     println!();
-    println!("Tekan Enter untuk kembali...");
+    println!(
+        "{}",
+        i18n::tr(lang, "Tekan Enter untuk kembali...", "Press Enter to return...")
+    );
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     let _ = std::io::stdin().read_line(&mut line);
@@ -122,7 +133,7 @@ pub fn run() -> Result<i32> {
             dirty = true;
         }
         if let Some(spec) = app.take_suspend() {
-            let (code, error) = run_suspended(&mut terminal, &spec);
+            let (code, error) = run_suspended(&mut terminal, &spec, app.lang);
             app.finish_suspend(&spec, code, error);
             dirty = true;
             continue;
@@ -359,6 +370,37 @@ mod tests {
         let (text, _) = draw_text(&mut app, 100, 34);
         assert!(text.contains("Main menu"), "text:\n{text}");
         assert!(!text.contains("Thank you for supporting Snapback."), "text:\n{text}");
+    }
+
+    #[test]
+    fn command_list_separates_command_and_description_in_both_languages() {
+        use crate::tui::i18n::Lang;
+        for (lang, desc, forbidden) in [
+            (Lang::Id, "pantau folder ini", "watch this folder"),
+            (Lang::En, "watch this folder", "pantau folder ini"),
+        ] {
+            let mut app = App::new_for_test(std::path::PathBuf::from("/tmp/commands"), None);
+            app.lang = lang;
+            app.open_command_list(false);
+            app.handle_key(KeyEvent::new(KeyCode::F(12), KeyModifiers::NONE));
+            let (text, _) = draw_text(&mut app, 100, 34);
+            let line = text
+                .lines()
+                .find(|line| line.contains(desc))
+                .unwrap_or_else(|| panic!("no description {desc:?}:\n{text}"));
+            assert!(
+                line.trim_start().starts_with('>'),
+                "first row selected: {line:?}"
+            );
+            assert!(line.contains(" - "), "separator missing: {line:?}");
+            let before_sep = line.split(" - ").next().unwrap();
+            assert!(before_sep.contains("watch"), "command missing: {line:?}");
+            assert!(
+                !before_sep.contains(desc),
+                "command and description merged: {line:?}"
+            );
+            assert!(!text.contains(forbidden), "wrong language:\n{text}");
+        }
     }
 
     #[test]

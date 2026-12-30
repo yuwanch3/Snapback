@@ -4,7 +4,7 @@
 
 use super::common::{draw_lines, edit_text, input_line, line_of, wrap_text};
 use crate::tui::app::{App, Ctx, Nav, Screen};
-use crate::tui::i18n::{hints, tr};
+use crate::tui::i18n::{hints, tr, trs, Lang};
 use crate::{Cli, Commands};
 use clap::{CommandFactory, Parser};
 use crossterm::event::{KeyCode, KeyEvent};
@@ -51,7 +51,7 @@ pub struct RunPromptScreen {
 }
 
 impl RunPromptScreen {
-    pub fn new(id: u64, prefill: Option<String>) -> Self {
+    pub fn new(id: u64, prefill: Option<String>, lang: Lang) -> Self {
         let initial: Vec<char> = prefill.unwrap_or_default().chars().collect();
         let cursor = initial.len();
         let mut screen = Self {
@@ -67,11 +67,19 @@ impl RunPromptScreen {
         };
         screen.push(
             Kind::Dim,
-            "Ketik perintah tanpa awalan `snapback` (mis. `list`, `checkpoint --reason \"catatan\"`). `help` menampilkan bantuan.",
+            tr(
+                lang,
+                "Ketik perintah tanpa awalan `snapback` (mis. `list`, `checkpoint --reason \"catatan\"`). `help` menampilkan bantuan.",
+                "Type a command without the `snapback` prefix (e.g. `list`, `checkpoint --reason \"note\"`). `help` shows help.",
+            ),
         );
         screen.push(
             Kind::Dim,
-            "Argumen dipecah seperti shell, tetapi tidak pernah diteruskan ke shell.",
+            tr(
+                lang,
+                "Argumen dipecah seperti shell, tetapi tidak pernah diteruskan ke shell.",
+                "Arguments are split like a shell, but are never passed to a shell.",
+            ),
         );
         screen
     }
@@ -112,7 +120,7 @@ impl RunPromptScreen {
         }
     }
 
-    fn exit_note(code: i32, lang: crate::tui::i18n::Lang) -> Option<&'static str> {
+    fn exit_note(code: i32, lang: Lang) -> Option<&'static str> {
         match code {
             2 => Some(tr(
                 lang,
@@ -133,13 +141,14 @@ impl RunPromptScreen {
         }
     }
 
-    fn report_exit(&mut self, code: Option<i32>, error: Option<String>, lang: crate::tui::i18n::Lang) {
+    fn report_exit(&mut self, code: Option<i32>, error: Option<String>, lang: Lang) {
         if let Some(err) = error {
             self.push_multiline(Kind::Error, &err);
         }
         if let Some(code) = code {
             if code != 0 {
-                self.push(Kind::Error, format!("Kode keluar: {code}"));
+                let text = trs(lang, format!("Kode keluar: {code}"), format!("Exit code: {code}"));
+                self.push(Kind::Error, text);
                 if let Some(note) = Self::exit_note(code, lang) {
                     self.push(Kind::Note, note);
                 }
@@ -148,9 +157,8 @@ impl RunPromptScreen {
     }
 
     /// Called after a suspended child (`run -- <program>`) finished.
-    pub fn finish_external(&mut self, code: Option<i32>, error: Option<String>) {
+    pub fn finish_external(&mut self, code: Option<i32>, error: Option<String>, lang: Lang) {
         self.busy = false;
-        let lang = crate::tui::i18n::Lang::Id;
         self.report_exit(code, error, lang);
         self.scroll_up = 0;
     }
@@ -180,7 +188,10 @@ impl RunPromptScreen {
         let tokens = match shell_words::split(&trimmed) {
             Ok(tokens) => tokens,
             Err(err) => {
-                self.push(Kind::Error, format!("Argumen tidak valid: {err}"));
+                self.push(
+                    Kind::Error,
+                    trs(app.lang, format!("Argumen tidak valid: {err}"), format!("Invalid arguments: {err}")),
+                );
                 return Some(Nav::Stay);
             }
         };
@@ -205,7 +216,9 @@ impl RunPromptScreen {
             );
             return Some(Nav::Stay);
         }
-        if tokens.len() == 1 && tokens[0].eq_ignore_ascii_case("kembali") {
+        if tokens.len() == 1
+            && (tokens[0].eq_ignore_ascii_case("kembali") || tokens[0].eq_ignore_ascii_case("back"))
+        {
             return Some(Nav::Close);
         }
         if tokens.len() == 1 && tokens[0].eq_ignore_ascii_case("help") {
@@ -301,8 +314,13 @@ impl RunPromptScreen {
         let lang = app.lang;
         app.spawn_task(
             move || -> Result<(i32, String, String), String> {
-                let exe = std::env::current_exe()
-                    .map_err(|err| format!("gagal menemukan executable snapback: {err}"))?;
+                let exe = std::env::current_exe().map_err(|err| {
+                    trs(
+                        lang,
+                        format!("gagal menemukan executable snapback: {err}"),
+                        format!("failed to locate the snapback executable: {err}"),
+                    )
+                })?;
                 let output = std::process::Command::new(exe)
                     .args(&tokens)
                     .current_dir(&cwd)
@@ -310,7 +328,13 @@ impl RunPromptScreen {
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped())
                     .output()
-                    .map_err(|err| format!("gagal menjalankan perintah: {err}"))?;
+                    .map_err(|err| {
+                        trs(
+                            lang,
+                            format!("gagal menjalankan perintah: {err}"),
+                            format!("failed to run command: {err}"),
+                        )
+                    })?;
                 let code = output.status.code().unwrap_or(-1);
                 let stdout = String::from_utf8_lossy(&output.stdout).to_string();
                 let stderr = String::from_utf8_lossy(&output.stderr).to_string();

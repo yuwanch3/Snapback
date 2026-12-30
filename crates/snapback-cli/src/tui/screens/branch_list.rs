@@ -186,7 +186,7 @@ impl Screen for BranchListScreen {
             lines.push(line_of(format!("  {msg}"), theme.success()));
         }
         if let Some(err) = &self.error {
-            for part in super::common::wrap_text(err, w.saturating_sub(2)) {
+            for part in super::common::error_parts(lang, err, w.saturating_sub(2)) {
                 lines.push(line_of(format!("  {part}"), theme.danger()));
             }
         }

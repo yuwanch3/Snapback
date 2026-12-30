@@ -139,7 +139,12 @@ impl ProjectActionsScreen {
         rows
     }
 
-    fn spawn_update<F, T>(&mut self, app: &mut App, work: F, ok_message: &'static str)
+    fn spawn_update<F, T>(
+        &mut self,
+        app: &mut App,
+        work: F,
+        ok_message: (&'static str, &'static str),
+    )
     where
         T: Send + 'static,
         F: FnOnce() -> Result<T, String> + Send + 'static,
@@ -157,7 +162,7 @@ impl ProjectActionsScreen {
                 screen.busy = false;
                 match result {
                     Ok(_) => {
-                        screen.message = Some(tr(lang, ok_message, ok_message).to_string());
+                        screen.message = Some(tr(lang, ok_message.0, ok_message.1).to_string());
                     }
                     Err(err) => {
                         screen.error = Some(err);
@@ -288,7 +293,7 @@ impl Screen for ProjectActionsScreen {
         }
         lines.push(Line::default());
         if let Some(err) = &self.error {
-            for part in super::common::wrap_text(err, w.saturating_sub(2)) {
+            for part in super::common::error_parts(lang, err, w.saturating_sub(2)) {
                 lines.push(line_of(format!("  {part}"), theme.danger()));
             }
             lines.push(Line::default());
@@ -351,11 +356,12 @@ impl Screen for ProjectActionsScreen {
                         let root = self.root.clone();
                         let screen_id = self.id;
                         let lang = app.lang;
+                        let initial_label = tr(lang, "Titik awal", "Initial point").to_string();
                         self.busy = true;
                         self.error = None;
                         self.message = None;
                         app.spawn_task(
-                            move || actions::watch_from_menu(&root),
+                            move || actions::watch_from_menu(&root, &initial_label),
                             move |app, result: Result<actions::WatchOutcome, String>| {
                                 if let Some(screen) = app.screen_mut::<ProjectActionsScreen>(screen_id) {
                                     screen.busy = false;
@@ -370,7 +376,7 @@ impl Screen for ProjectActionsScreen {
                                                     tr(
                                                         lang,
                                                         "Pemantauan aktif. Checkpoint \"Titik awal\" dibuat.",
-                                                        "Monitoring active. A \"Titik awal\" checkpoint was created.",
+                                                        "Monitoring active. An \"Initial point\" checkpoint was created.",
                                                     )
                                                     .to_string(),
                                                 );
@@ -385,12 +391,20 @@ impl Screen for ProjectActionsScreen {
                     }
                     Action::Unwatch => {
                         let root = self.root.clone();
-                        self.spawn_update(app, move || actions::unwatch_project(&root), "Pemantauan dihentikan.");
+                        self.spawn_update(
+                            app,
+                            move || actions::unwatch_project(&root),
+                            ("Pemantauan dihentikan.", "Monitoring stopped."),
+                        );
                         Nav::Stay
                     }
                     Action::Refresh => {
                         let root = self.root.clone();
-                        self.spawn_update(app, move || actions::refresh_watch(&root), "Pemantauan disegarkan.");
+                        self.spawn_update(
+                            app,
+                            move || actions::refresh_watch(&root),
+                            ("Pemantauan disegarkan.", "Monitoring refreshed."),
+                        );
                         Nav::Stay
                     }
                     Action::ToggleHidden => {
@@ -403,7 +417,10 @@ impl Screen for ProjectActionsScreen {
                         self.spawn_update(
                             app,
                             move || actions::set_watch_hidden(&root, next),
-                            "Pengaturan file tersembunyi disimpan.",
+                            (
+                                "Pengaturan file tersembunyi disimpan.",
+                                "Hidden file setting saved.",
+                            ),
                         );
                         Nav::Stay
                     }

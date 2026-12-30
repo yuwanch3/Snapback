@@ -362,7 +362,7 @@ impl Screen for SnapshotsScreen {
                 theme.secondary(),
             ));
         } else if let Some(err) = &self.error {
-            for part in super::common::wrap_text(err, w.saturating_sub(2)) {
+            for part in super::common::error_parts(lang, err, w.saturating_sub(2)) {
                 body.push(line_of(format!("  {part}"), theme.danger()));
             }
         } else if indices.is_empty() {
@@ -393,7 +393,7 @@ impl Screen for SnapshotsScreen {
         let trash_selected = self.sel == indices.len();
         let trash_label = format!("  {}", tr(lang, "Sampah", "Trash"));
         let trash_line = if trash_selected {
-            selected_row("> Sampah", width, theme)
+            selected_row(&format!("> {}", tr(lang, "Sampah", "Trash")), width, theme)
         } else {
             line_of(trash_label, theme.secondary())
         };

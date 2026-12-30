@@ -907,7 +907,7 @@ impl Screen for ConfirmScreen {
         }
         if let Some(err) = &self.error {
             lines.push(Line::default());
-            for part in wrap_text(err, area.width.saturating_sub(4) as usize) {
+            for part in super::common::error_parts(lang, err, area.width.saturating_sub(4) as usize) {
                 lines.push(line_of(format!("  {part}"), theme.danger()));
             }
         }
